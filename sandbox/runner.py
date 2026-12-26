@@ -109,6 +109,11 @@ class SandboxRunner:
         docker: str | None = None,
         runner: DockerRunner | None = None,
         skip_preflight: bool = False,
+        workspace_read_only: bool = False,
+        results_host: str | Path | None = None,
+        check_id: str | None = None,
+        pythonpath: str | None = None,
+        pull_never: bool = False,
     ) -> None:
         host = Path(workspace_host)
         if not host.exists() or not host.is_dir():
@@ -119,6 +124,18 @@ class SandboxRunner:
         self._docker = docker
         self._runner = runner
         self._skip_preflight = skip_preflight
+        self._workspace_read_only = bool(workspace_read_only)
+        self._results_host = Path(results_host).resolve() if results_host is not None else None
+        self._check_id = check_id
+        self._pythonpath = pythonpath
+        self._pull_never = bool(pull_never)
+        if self._results_host is not None:
+            if not self._results_host.exists() or not self._results_host.is_dir():
+                raise SandboxError(
+                    f"results host path is not a directory: {self._results_host}"
+                )
+            if self._results_host == host.resolve():
+                raise SandboxError("results directory must not overlap the workspace")
         self.meta = SandboxMetadata(
             image=image,
             workspace_host=str(host.resolve()),
@@ -157,38 +174,49 @@ class SandboxRunner:
         name = self.meta.container_name
         workspace = self.meta.workspace_container
         mount_source = _host_mount_path(Path(self.meta.workspace_host))
-        proc = self._cli(
+        workspace_mount = f"type=bind,source={mount_source},target={workspace}"
+        if self._workspace_read_only:
+            workspace_mount += ",readonly"
+        run_args = [
+            "run",
+            "-d",
+            "--rm",
+            "--name",
+            name,
+            "--label",
+            f"issue-pilot.task_id={self.meta.task_id or 'unknown'}",
+            "--label",
+            "issue-pilot.sandbox=1",
+            "--network",
+            "none",
+            "--read-only",
+            "--tmpfs",
+            "/tmp:rw,noexec,nosuid,size=64m",
+            "-e",
+            "GIT_OPTIONAL_LOCKS=0",
+            "-e",
+            "GIT_CONFIG_COUNT=3",
+            "-e",
+            "GIT_CONFIG_KEY_0=safe.directory",
+            "-e",
+            "GIT_CONFIG_VALUE_0=*",
+            "-e",
+            "GIT_CONFIG_KEY_1=core.autocrlf",
+            "-e",
+            "GIT_CONFIG_VALUE_1=true",
+            "-e",
+            "GIT_CONFIG_KEY_2=core.filemode",
+            "-e",
+            "GIT_CONFIG_VALUE_2=false",
+        ]
+        if self._pythonpath:
+            run_args.extend(["-e", f"PYTHONPATH={self._pythonpath}"])
+        if self._check_id:
+            run_args.extend(["-e", f"RESOLVER_CHECK_ID={self._check_id}"])
+        if self._results_host is not None:
+            run_args.extend(["-e", "RESOLVER_RESULTS_DIR=/results"])
+        run_args.extend(
             [
-                "run",
-                "-d",
-                "--rm",
-                "--name",
-                name,
-                "--label",
-                f"issue-pilot.task_id={self.meta.task_id or 'unknown'}",
-                "--label",
-                "issue-pilot.sandbox=1",
-                "--network",
-                "none",
-                "--read-only",
-                "--tmpfs",
-                "/tmp:rw,noexec,nosuid,size=64m",
-                "-e",
-                "GIT_OPTIONAL_LOCKS=0",
-                "-e",
-                "GIT_CONFIG_COUNT=3",
-                "-e",
-                "GIT_CONFIG_KEY_0=safe.directory",
-                "-e",
-                "GIT_CONFIG_VALUE_0=*",
-                "-e",
-                "GIT_CONFIG_KEY_1=core.autocrlf",
-                "-e",
-                "GIT_CONFIG_VALUE_1=true",
-                "-e",
-                "GIT_CONFIG_KEY_2=core.filemode",
-                "-e",
-                "GIT_CONFIG_VALUE_2=false",
                 "--cap-drop",
                 "ALL",
                 "--security-opt",
@@ -196,11 +224,18 @@ class SandboxRunner:
                 "--workdir",
                 workspace,
                 "--mount",
-                f"type=bind,source={mount_source},target={workspace}",
-                self.meta.image,
-            ],
-            timeout=120,
+                workspace_mount,
+            ]
         )
+        if self._results_host is not None:
+            results_source = _host_mount_path(self._results_host)
+            run_args.extend(
+                ["--mount", f"type=bind,source={results_source},target=/results"]
+            )
+        if self._pull_never:
+            run_args.append("--pull=never")
+        run_args.append(self.meta.image)
+        proc = self._cli(run_args, timeout=120)
         if proc.returncode != 0:
             detail = (proc.stderr or proc.stdout or "").strip()
             raise SandboxError(
@@ -251,17 +286,59 @@ class SandboxRunner:
             self.meta.denial_count += 1
             raise
 
+        return self._exec_validated(argv)
+
+    def run_ruff_report(self, command: str | Sequence[str]) -> CommandResult:
+        """Host-only Ruff JSON report. Not exposed to the model."""
+        if not self.meta.started or not self.meta.usable:
+            raise SandboxUnusableError(
+                "sandbox is not usable (not started, timed out, or already cleaned up)"
+            )
+        if not self._workspace_read_only or self._results_host is None:
+            raise SandboxError(
+                "run_ruff_report requires a read-only workspace and a results directory"
+            )
+        try:
+            argv = validate_command(
+                command, workspace=self.meta.workspace_container
+            )
+        except CommandPermissionError:
+            self.meta.denial_count += 1
+            raise
+        if not argv or argv[0] != "ruff" or "check" not in argv:
+            self.meta.denial_count += 1
+            raise CommandPermissionError("run_ruff_report requires a ruff check template")
+        forbidden = {"--fix", "--output-file", "--output-file=/results/ruff.json"}
+        if any(
+            token in forbidden
+            or token.startswith("--output-file")
+            or token.startswith("--fix")
+            for token in argv
+        ):
+            self.meta.denial_count += 1
+            raise CommandPermissionError(
+                "ruff report template must not include --fix or --output-file"
+            )
+        exec_argv = [*argv, "--no-fix", "--output-file", "/results/ruff.json"]
+        return self._exec_validated(exec_argv)
+
+    def _exec_validated(self, argv: Sequence[str]) -> CommandResult:
         started = time.perf_counter()
         timed_out = False
         exit_code = 1
         stdout = ""
         stderr = ""
+        exec_args = ["exec"]
+        if self._pythonpath:
+            exec_args.extend(["-e", f"PYTHONPATH={self._pythonpath}"])
+        if self._check_id:
+            exec_args.extend(["-e", f"RESOLVER_CHECK_ID={self._check_id}"])
+        if self._results_host is not None:
+            exec_args.extend(["-e", "RESOLVER_RESULTS_DIR=/results"])
+        exec_args.extend([str(self.meta.container_name), *argv])
 
         try:
-            proc = self._cli(
-                ["exec", str(self.meta.container_name), *argv],
-                timeout=self._command_timeout,
-            )
+            proc = self._cli(exec_args, timeout=self._command_timeout)
             exit_code = int(proc.returncode)
             stdout = proc.stdout or ""
             stderr = proc.stderr or ""

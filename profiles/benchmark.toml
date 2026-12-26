@@ -1,0 +1,15 @@
+schema_version = 1
+image = "issue-pilot-sandbox:py312"
+source_roots = ["app"]
+test_roots = ["tests"]
+python_paths = ["."]
+regression_argv = ["pytest", "tests", "-q"]
+lint_argv = ["ruff", "check", "app", "--output-format=json", "--no-cache"]
+
+[budget]
+model_calls = 24
+total_tokens = 100000
+wall_seconds = 900
+command_seconds = 60
+repro_submissions = 2
+patch_attempts = 2

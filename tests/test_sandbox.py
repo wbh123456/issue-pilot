@@ -198,3 +198,85 @@ class TestExecution:
             assert payload["backend"] == "docker"
             assert payload["network_mode"] == "none"
             assert payload["image"]
+
+
+class TestResolverMounts:
+    def test_readonly_workspace_and_results_bind(self, workspace: Path, tmp_path: Path) -> None:
+        fake = FakeDocker()
+        results = tmp_path / "results"
+        results.mkdir()
+        with SandboxRunner(
+            workspace,
+            task_id="resolver-check",
+            docker="docker",
+            runner=fake,
+            skip_preflight=True,
+            workspace_read_only=True,
+            results_host=results,
+            check_id="chk-1",
+            pythonpath="/workspace",
+            pull_never=True,
+        ):
+            pass
+        args = [c for c in fake.calls if c[1] == "run"][0]
+        mounts = [a for a in args if a.startswith("type=bind,source=")]
+        assert len(mounts) == 2
+        assert any(item.endswith("target=/workspace,readonly") or ",readonly" in item for item in mounts)
+        assert any("target=/results" in item for item in mounts)
+        assert "--pull=never" in args
+        assert "RESOLVER_CHECK_ID=chk-1" in args
+        assert "PYTHONPATH=/workspace" in args
+
+    def test_ruff_report_appends_fixed_output(self, workspace: Path, tmp_path: Path) -> None:
+        fake = FakeDocker()
+        results = tmp_path / "results"
+        results.mkdir()
+        with SandboxRunner(
+            workspace,
+            task_id="resolver-lint",
+            docker="docker",
+            runner=fake,
+            skip_preflight=True,
+            workspace_read_only=True,
+            results_host=results,
+        ) as sb:
+            result = sb.run_ruff_report(
+                ["ruff", "check", "app", "--output-format=json", "--no-cache"]
+            )
+        assert result.command[-4:] == ["--no-cache", "--no-fix", "--output-file", "/results/ruff.json"]
+        exec_calls = [c for c in fake.calls if c[1] == "exec"]
+        assert exec_calls
+        assert "/results/ruff.json" in exec_calls[0]
+
+    def test_ruff_report_rejects_fix_output_and_wrong_mounts(
+        self, workspace: Path, tmp_path: Path
+    ) -> None:
+        fake = FakeDocker()
+        results = tmp_path / "results"
+        results.mkdir()
+        with SandboxRunner(
+            workspace,
+            task_id="resolver-lint-deny",
+            docker="docker",
+            runner=fake,
+            skip_preflight=True,
+        ) as sb:
+            with pytest.raises(Exception, match="read-only"):
+                sb.run_ruff_report(["ruff", "check", "app"])
+        with SandboxRunner(
+            workspace,
+            task_id="resolver-lint-fix",
+            docker="docker",
+            runner=fake,
+            skip_preflight=True,
+            workspace_read_only=True,
+            results_host=results,
+        ) as sb:
+            with pytest.raises(CommandPermissionError):
+                sb.run_ruff_report(["ruff", "check", "app", "--fix"])
+            with pytest.raises(CommandPermissionError):
+                sb.run_ruff_report(
+                    ["ruff", "check", "app", "--output-file", "/results/evil.json"]
+                )
+            with pytest.raises(CommandPermissionError):
+                sb.run(["ruff", "check", "app", "--output-file", "/results/ruff.json"])

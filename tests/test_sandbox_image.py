@@ -14,6 +14,7 @@ from sandbox.image import (
     build_image,
     doctor,
     find_docker,
+    inspect_image,
     require_docker_ready,
 )
 
@@ -46,6 +47,18 @@ class FakeDocker:
         if rest[:1] == ["info"]:
             return _proc(0, stdout=json.dumps({"OSType": self.info_os}))
         if rest[:2] == ["image", "inspect"]:
+            if "--format" in rest:
+                if not self.image_present:
+                    return _proc(1, stderr="No such image")
+                return _proc(
+                    0,
+                    stdout=json.dumps(
+                        {
+                            "Id": "sha256:abc123",
+                            "RepoDigests": ["issue-pilot-sandbox@sha256:def"],
+                        }
+                    ),
+                )
             return _proc(0 if self.image_present else 1, stderr="No such image")
         if rest[:1] == ["build"]:
             return _proc(0 if self.build_ok else 1, stderr="build failed")
@@ -62,6 +75,8 @@ class TestDoctor:
         exe = bin_dir / "docker.exe"
         exe.write_text("", encoding="utf-8")
         monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+        monkeypatch.setenv("ProgramFiles", str(tmp_path / "ProgramFiles"))
+        monkeypatch.setenv("ProgramFiles(x86)", str(tmp_path / "ProgramFilesX86"))
         assert find_docker() == str(exe)
 
     def test_missing_docker_cli(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -122,3 +137,18 @@ class TestBuild:
         fake.build_ok = False
         with pytest.raises(DockerPreflightError, match="docker build failed"):
             build_image(docker="docker", runner=fake, harness_root=tmp_path)
+
+
+class TestInspectImage:
+    def test_inspect_returns_id_and_digests(self) -> None:
+        fake = FakeDocker()
+        fake.image_present = True
+        identity = inspect_image(DEFAULT_IMAGE, docker="docker", runner=fake)
+        assert identity.image_id == "sha256:abc123"
+        assert identity.repo_digests == ("issue-pilot-sandbox@sha256:def",)
+
+    def test_missing_image_does_not_fall_back(self) -> None:
+        fake = FakeDocker()
+        fake.image_present = False
+        with pytest.raises(DockerPreflightError, match="missing"):
+            inspect_image("sha256:deadbeef", docker="docker", runner=fake)

@@ -23,6 +23,9 @@ COPY sandbox/requirements.txt /tmp/sandbox-requirements.txt
 RUN pip install --no-cache-dir -r /tmp/sandbox-requirements.txt \
     && rm /tmp/sandbox-requirements.txt
 
+# Trusted pytest observer; not imported from the host harness package.
+COPY sandbox/observer.py /usr/local/lib/python3.12/site-packages/issue_pilot_observer.py
+
 WORKDIR /workspace
 USER sandbox
 # Bind mounts from Windows/macOS often look "dubious" to git; allow any path.

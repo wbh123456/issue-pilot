@@ -22,6 +22,7 @@ Usage:
     python cli.py resume <run_id> --feedback "Drop the unrelated edit"
     python cli.py mcp serve --repo ../issue-pilot-benchmark
     python cli.py mcp demo --repo ../issue-pilot-benchmark
+    python cli.py verify --repo PATH --run PATH
 """
 
 from __future__ import annotations
@@ -29,6 +30,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import uuid
 from pathlib import Path
 
 from rich.console import Console
@@ -398,7 +400,47 @@ def _build_parser() -> argparse.ArgumentParser:
         default="decode_token",
         help="Query for the demo search_code call",
     )
+
+    verify_p = sub.add_parser(
+        "verify",
+        help="Replay a sealed resolver bundle without a model client",
+    )
+    verify_p.add_argument("--repo", required=True, help="Path to the original git repository")
+    verify_p.add_argument("--run", required=True, help="Path to the sealed run bundle")
     return parser
+
+
+def _verify_cli(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(prog="cli.py verify")
+    parser.add_argument("--repo", required=True)
+    parser.add_argument("--run", required=True)
+    try:
+        args = parser.parse_args(argv)
+    except SystemExit as exc:
+        code = exc.code
+        if code in (0, None):
+            return 0
+        return 3
+
+    from resolver.artifacts import write_replay_verification
+    from resolver.verify import verify
+
+    repo = Path(args.repo)
+    bundle = Path(args.run)
+    result = verify(repo, bundle)
+    replay_id = uuid.uuid4().hex[:12]
+    try:
+        out = write_replay_verification(
+            repo=repo, bundle=bundle, result=result, replay_id=replay_id
+        )
+    except Exception as exc:
+        console.print(f"[red]INFRA_ERROR[/red] {exc}")
+        return 3
+    console.print(
+        f"{result.status} reason={result.reason} patch={((result.checks or {}).get('patch_sha256') or '-')}"
+    )
+    console.print(str(out))
+    return int(result.exit_code)
 
 
 def _print_summary(record: dict) -> None:
@@ -722,6 +764,9 @@ def _resume_decision(args) -> tuple[str, str | None]:
 
 
 def main(argv: list[str] | None = None) -> int:
+    raw = list(sys.argv[1:] if argv is None else argv)
+    if raw[:1] == ["verify"]:
+        return _verify_cli(raw[1:])
     parser = _build_parser()
     args = parser.parse_args(argv)
 
@@ -958,6 +1003,9 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         parser.error(f"unknown mcp command: {args.mcp_command}")
         return 1
+
+    if args.command == "verify":
+        return _verify_cli(["--repo", args.repo, "--run", args.run])
 
     parser.error(f"unknown command: {args.command}")
     return 1

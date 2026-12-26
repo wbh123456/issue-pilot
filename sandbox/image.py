@@ -134,6 +134,45 @@ def image_exists(
     return proc.returncode == 0
 
 
+@dataclass(frozen=True)
+class ImageIdentity:
+    ref: str
+    image_id: str
+    repo_digests: tuple[str, ...] = ()
+
+
+def inspect_image(
+    ref: str,
+    *,
+    docker: str | None = None,
+    runner: DockerRunner | None = None,
+) -> ImageIdentity:
+    """Resolve a local image tag or id to an immutable Id. Never pulls."""
+    proc = run_docker(
+        ["image", "inspect", ref, "--format", "{{json .}}"],
+        docker=docker,
+        runner=runner,
+        timeout=30,
+    )
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout or "").strip()
+        raise DockerPreflightError(
+            f"sandbox image {ref!r} is missing: {detail or f'exit {proc.returncode}'}"
+        )
+    try:
+        payload = json.loads(proc.stdout or "")
+    except json.JSONDecodeError as exc:
+        raise DockerPreflightError(f"could not parse image inspect for {ref!r}") from exc
+    if not isinstance(payload, dict):
+        raise DockerPreflightError(f"could not parse image inspect for {ref!r}")
+    image_id = str(payload.get("Id") or "").strip()
+    if not image_id:
+        raise DockerPreflightError(f"image inspect for {ref!r} did not return Id")
+    raw_digests = payload.get("RepoDigests") or []
+    digests = tuple(str(item) for item in raw_digests if item)
+    return ImageIdentity(ref=ref, image_id=image_id, repo_digests=digests)
+
+
 def doctor(
     *,
     image: str = DEFAULT_IMAGE,

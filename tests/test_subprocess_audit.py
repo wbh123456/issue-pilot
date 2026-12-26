@@ -12,10 +12,11 @@ _ALLOWED_SUBPROCESS_FILES = frozenset(
     {
         "sandbox/image.py",  # Docker CLI lifecycle / build
         "eval/repository.py",  # git reset --hard / git clean -fd
+        "resolver/_git.py",  # fixed host Git for snapshot export
     }
 )
 
-_PRODUCTION_DIRS = ("agent", "eval", "harness", "sandbox")
+_PRODUCTION_DIRS = ("agent", "eval", "harness", "sandbox", "resolver")
 _PRODUCTION_FILES = ("cli.py",)
 
 
@@ -60,8 +61,9 @@ class TestSubprocessAudit:
             if rel not in _ALLOWED_SUBPROCESS_FILES:
                 offenders.append(rel)
         assert offenders == [], (
-            "subprocess is only allowed in Docker orchestration and trusted "
-            f"evaluator reset: {_ALLOWED_SUBPROCESS_FILES}. Found in: {offenders}"
+            "subprocess is only allowed in Docker orchestration, trusted "
+            f"evaluator reset, and resolver Git snapshots: {_ALLOWED_SUBPROCESS_FILES}. "
+            f"Found in: {offenders}"
         )
 
     def test_agent_tools_have_no_subprocess(self) -> None:
