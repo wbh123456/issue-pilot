@@ -8,6 +8,7 @@ from resolver.contracts import (
     RepoProfile,
     ReproSpec,
     ResolveRequest,
+    ResolveResult,
     Verification,
 )
 
@@ -19,5 +20,6 @@ __all__ = [
     "RepoProfile",
     "ReproSpec",
     "ResolveRequest",
+    "ResolveResult",
     "Verification",
 ]

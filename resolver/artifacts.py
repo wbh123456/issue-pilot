@@ -83,21 +83,27 @@ def seal_bundle(
     *,
     manifest: Mapping[str, Any],
     profile_bytes: bytes,
-    proof: FrozenRepro,
+    proof: FrozenRepro | None,
     patch: Patch | None,
     verified: bool,
+    extra_files: Mapping[str, bytes] | None = None,
 ) -> dict[str, Any]:
     bundle = Path(bundle)
     bundle.mkdir(parents=True, exist_ok=True)
     _write_bytes(bundle / "profile.toml", profile_bytes)
-    spec_payload = {
-        **spec_to_dict(proof.spec),
-        "source_sha256": proof.source_sha256,
-        "failures": frozen_to_dict(proof)["failures"],
-    }
-    _write_bytes(bundle / "repro" / "spec.json", canonical_json(spec_payload))
-    source = (proof.spec.source or "").encode("utf-8")
-    _write_bytes(bundle / "repro" / "test_repro.py", source)
+    if proof is not None:
+        spec_payload = {
+            **spec_to_dict(proof.spec),
+            "source_sha256": proof.source_sha256,
+            "failures": frozen_to_dict(proof)["failures"],
+        }
+        _write_bytes(bundle / "repro" / "spec.json", canonical_json(spec_payload))
+        source = (proof.spec.source or "").encode("utf-8")
+        _write_bytes(bundle / "repro" / "test_repro.py", source)
+    elif verified:
+        raise BundleError("verified bundle requires a frozen reproduction")
+    for relative, data in dict(extra_files or {}).items():
+        _write_bytes(_safe_join(bundle, relative), data)
     if verified:
         if patch is None:
             raise BundleError("verified bundle requires a patch")

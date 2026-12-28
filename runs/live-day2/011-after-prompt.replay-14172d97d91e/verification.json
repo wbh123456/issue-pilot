@@ -1,0 +1,1 @@
+{"checks":{},"delta":{"error":"only delivered VERIFIED bundles can be replayed"},"exit_code":3,"outcome":"ERROR","patch_sha256":null,"reason":"BUNDLE_INVALID","status":"INFRA_ERROR"}

@@ -294,6 +294,19 @@ class CollectedChecks:
 
 
 @dataclass(frozen=True)
+class ResolveResult:
+    status: str
+    reason: str
+    bundle_dir: Path
+    candidate_sha256: str | None
+    counters: Mapping[str, Any]
+    exit_code: int
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "counters", freeze_mapping(self.counters))
+
+
+@dataclass(frozen=True)
 class Verification:
     outcome: Outcome
     reason: str

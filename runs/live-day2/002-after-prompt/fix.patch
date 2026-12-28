@@ -1,0 +1,13 @@
+diff --git a/app/calculator.py b/app/calculator.py
+index 9f074e1b5487532eef56a08b1c83f1c8c02df81d..75c21afbbb13ed457cc829999a10242693326bc6 100644
+--- a/app/calculator.py
++++ b/app/calculator.py
+@@ -5,7 +5,7 @@ from collections.abc import Sequence
+ 
+ def sum_inclusive(start: int, end: int) -> int:
+     """Sum integers from ``start`` to ``end`` inclusive."""
+-    return sum(range(start, end))
++    return sum(range(start, end + 1))
+ 
+ 
+ def average(nums: Sequence[float]) -> float:

@@ -23,6 +23,7 @@ Usage:
     python cli.py mcp serve --repo ../issue-pilot-benchmark
     python cli.py mcp demo --repo ../issue-pilot-benchmark
     python cli.py verify --repo PATH --run PATH
+    python cli.py resolve --repo PATH --base REV --issue-file PATH --profile PATH --out PATH
 """
 
 from __future__ import annotations
@@ -407,6 +408,17 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     verify_p.add_argument("--repo", required=True, help="Path to the original git repository")
     verify_p.add_argument("--run", required=True, help="Path to the sealed run bundle")
+
+    resolve_p = sub.add_parser(
+        "resolve",
+        help="Reproduce and repair one local issue, then seal a run bundle",
+    )
+    resolve_p.add_argument("--repo", required=True, help="Path to the original git repository")
+    resolve_p.add_argument("--base", required=True, help="Commit, tag, or HEAD to snapshot")
+    resolve_p.add_argument("--issue-file", required=True, help="Path to the issue text")
+    resolve_p.add_argument("--profile", required=True, help="Path to the repository profile TOML")
+    resolve_p.add_argument("--out", required=True, help="Empty output directory outside the repo")
+    resolve_p.add_argument("--model", default=None, help="Model id (default: configured model)")
     return parser
 
 
@@ -440,6 +452,63 @@ def _verify_cli(argv: list[str]) -> int:
         f"{result.status} reason={result.reason} patch={((result.checks or {}).get('patch_sha256') or '-')}"
     )
     console.print(str(out))
+    return int(result.exit_code)
+
+
+def _resolve_cli(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(prog="cli.py resolve")
+    parser.add_argument("--repo", required=True)
+    parser.add_argument("--base", required=True)
+    parser.add_argument("--issue-file", required=True)
+    parser.add_argument("--profile", required=True)
+    parser.add_argument("--out", required=True)
+    parser.add_argument("--model", default=None)
+    try:
+        args = parser.parse_args(argv)
+    except SystemExit as exc:
+        code = exc.code
+        if code in (0, None):
+            return 0
+        return 3
+
+    from agent.client import create_client, default_model
+    from resolver.budget import SharedBudget
+    from resolver.contracts import VIEW_LOCAL, ResolveRequest, load_profile
+    from resolver.controller import resolve
+    from resolver.workspace import open_workspace, resolve_base
+    from resolver._git import run_git
+
+    try:
+        repo = Path(args.repo)
+        profile = load_profile(Path(args.profile))
+        issue = Path(args.issue_file).read_text(encoding="utf-8")
+        base_sha = resolve_base(repo, args.base)
+        out = Path(args.out)
+        model = args.model or default_model()
+        client = create_client()
+        harness_sha = "local"
+        try:
+            proc = run_git(Path(__file__).resolve().parent, ["rev-parse", "HEAD"], check=False)
+            if proc.returncode == 0:
+                harness_sha = proc.stdout.decode("ascii", "replace").strip() or "local"
+        except Exception:
+            harness_sha = "local"
+        req = ResolveRequest(issue=issue, base_sha=base_sha, profile=profile, view=VIEW_LOCAL)
+        budget = SharedBudget(profile.budget)
+        with open_workspace(repo, base_sha, profile, out=out) as work:
+            result = resolve(
+                req,
+                work,
+                client,
+                model=model,
+                budget=budget,
+                harness_sha=harness_sha,
+            )
+    except Exception as exc:
+        console.print(f"[red]INFRA_ERROR[/red] {exc}")
+        return 3
+    console.print(f"{result.status} reason={result.reason} patch={result.candidate_sha256 or '-'}")
+    console.print(str(result.bundle_dir))
     return int(result.exit_code)
 
 
@@ -767,6 +836,8 @@ def main(argv: list[str] | None = None) -> int:
     raw = list(sys.argv[1:] if argv is None else argv)
     if raw[:1] == ["verify"]:
         return _verify_cli(raw[1:])
+    if raw[:1] == ["resolve"]:
+        return _resolve_cli(raw[1:])
     parser = _build_parser()
     args = parser.parse_args(argv)
 
@@ -1006,6 +1077,18 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "verify":
         return _verify_cli(["--repo", args.repo, "--run", args.run])
+
+    if args.command == "resolve":
+        argv = [
+            "--repo", args.repo,
+            "--base", args.base,
+            "--issue-file", args.issue_file,
+            "--profile", args.profile,
+            "--out", args.out,
+        ]
+        if args.model:
+            argv.extend(["--model", args.model])
+        return _resolve_cli(argv)
 
     parser.error(f"unknown command: {args.command}")
     return 1
