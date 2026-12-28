@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -169,7 +170,7 @@ def test_scripted_issue_002(docker_preflight, tmp_path: Path) -> None:
     assert result.status == "VERIFIED", result.reason
     assert (out / "fix.patch").is_file()
     proc = subprocess.run(
-        ["py", "-3", str(HARNESS_ROOT / "cli.py"), "verify", "--repo", str(BENCHMARK), "--run", str(out)],
+        [sys.executable, str(HARNESS_ROOT / "cli.py"), "verify", "--repo", str(BENCHMARK), "--run", str(out)],
         cwd=HARNESS_ROOT,
         capture_output=True,
         text=True,

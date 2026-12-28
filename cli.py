@@ -512,6 +512,69 @@ def _resolve_cli(argv: list[str]) -> int:
     return int(result.exit_code)
 
 
+def _resolve_bench_cli(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(prog="cli.py resolve-bench")
+    parser.add_argument("--mode", required=True, choices=["autonomous", "assisted"])
+    parser.add_argument("--tasks", default=None)
+    parser.add_argument("--split", default=None)
+    parser.add_argument("--n", type=int, default=1)
+    parser.add_argument("--profile", default=None)
+    parser.add_argument("--repo", default=None)
+    parser.add_argument("--out", default=None)
+    parser.add_argument("--model", default=None)
+    try:
+        args = parser.parse_args(argv)
+    except SystemExit as exc:
+        code = exc.code
+        if code in (0, None):
+            return 0
+        return 3
+    if not args.tasks and not args.split:
+        console.print("[red]INFRA_ERROR[/red] pass --tasks or --split")
+        return 3
+
+    from datetime import datetime, timezone
+
+    from agent.client import default_model
+    from eval.matrix import parse_task_ids
+    from eval.resolve_runner import run_resolve_bench
+    from eval.resolve_tasks import TaskMapError
+    from eval.runner import HARNESS_ROOT
+    from resolver.checks import resolve_image_id
+    from resolver.contracts import load_profile
+
+    try:
+        profile_path = Path(args.profile) if args.profile else HARNESS_ROOT / "profiles" / "benchmark.toml"
+        profile = load_profile(profile_path)
+        task_ids = parse_task_ids(args.tasks) if args.tasks is not None else None
+        model = args.model or default_model()
+        image_id = resolve_image_id(profile)
+        if args.out:
+            out = Path(args.out)
+        else:
+            stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+            out = HARNESS_ROOT / "runs" / f"resolve-bench-{stamp}"
+        code = run_resolve_bench(
+            mode=args.mode,
+            profile=profile,
+            out=out,
+            split=args.split,
+            task_ids=task_ids,
+            repeats=args.n,
+            repo=Path(args.repo) if args.repo else None,
+            model=model,
+            image_id=image_id,
+        )
+    except Exception as exc:
+        if isinstance(exc, (TaskMapError, ValueError)):
+            console.print(f"[red]INFRA_ERROR[/red] {exc}")
+            return 3
+        console.print(f"[red]INFRA_ERROR[/red] {type(exc).__name__}: {exc}")
+        return 3
+    console.print(str(out))
+    return int(code)
+
+
 def _print_summary(record: dict) -> None:
     harness = record.get("harness_version") or "v0"
     table = Table(title=f"Solve result: {record['task_id']} ({harness})")
@@ -836,6 +899,8 @@ def main(argv: list[str] | None = None) -> int:
     raw = list(sys.argv[1:] if argv is None else argv)
     if raw[:1] == ["verify"]:
         return _verify_cli(raw[1:])
+    if raw[:1] == ["resolve-bench"]:
+        return _resolve_bench_cli(raw[1:])
     if raw[:1] == ["resolve"]:
         return _resolve_cli(raw[1:])
     parser = _build_parser()

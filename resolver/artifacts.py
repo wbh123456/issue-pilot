@@ -10,6 +10,9 @@ from typing import Any, Mapping
 
 from resolver.contracts import (
     SCHEMA_VERSION,
+    VIEW_ASSISTED,
+    VIEW_AUTONOMOUS,
+    VIEW_LOCAL,
     BundleError,
     FrozenRepro,
     Patch,
@@ -162,8 +165,7 @@ def load_verified_bundle(bundle: Path) -> LoadedBundle:
         raise BundleError("manifest must be an object")
     if manifest.get("schema_version") != SCHEMA_VERSION:
         raise BundleError("unsupported bundle schema")
-    if manifest.get("view") != "local":
-        raise BundleError("only local view bundles can be replayed on day 1")
+    _require_replay_view(manifest)
     if manifest.get("status") != "VERIFIED":
         raise BundleError("only delivered VERIFIED bundles can be replayed")
     files = manifest.get("files")
@@ -186,15 +188,18 @@ def load_verified_bundle(bundle: Path) -> LoadedBundle:
     profile = parse_profile_bytes((root / "profile.toml").read_bytes())
     spec_payload = json.loads((root / "repro" / "spec.json").read_text(encoding="utf-8"))
     source = (root / "repro" / "test_repro.py").read_bytes()
-    if spec_payload.get("source") not in {None, source.decode("utf-8")}:
-        # source lives in the .py file; spec may omit or repeat it
-        if spec_payload.get("source") and spec_payload.get("source") != source.decode("utf-8"):
+    decoded = source.decode("utf-8")
+    declared = spec_payload.get("source")
+    if declared:
+        if declared != decoded:
             raise BundleError("repro source does not match spec")
+    elif decoded:
+        raise BundleError("repro source does not match spec")
     source_sha = sha256_bytes(source)
     if spec_payload.get("source_sha256") != source_sha:
         raise BundleError("frozen repro source hash mismatch")
     spec_payload = dict(spec_payload)
-    spec_payload["source"] = source.decode("utf-8")
+    spec_payload["source"] = decoded or None
     proof = frozen_from_dict(
         {
             "spec": spec_payload,
@@ -235,6 +240,23 @@ def load_verified_bundle(bundle: Path) -> LoadedBundle:
         baseline_semantic=baseline,
         candidate_semantic=candidate,
     )
+
+
+def _require_replay_view(manifest: Mapping[str, Any]) -> None:
+    view = manifest.get("view") or VIEW_LOCAL
+    if view not in {VIEW_LOCAL, VIEW_ASSISTED, VIEW_AUTONOMOUS}:
+        raise BundleError(f"unsupported view: {view}")
+    excluded = manifest.get("excluded_paths") or []
+    if not isinstance(excluded, list) or any(not isinstance(item, str) for item in excluded):
+        raise BundleError("excluded paths are malformed")
+    if view == VIEW_LOCAL and excluded:
+        raise BundleError("local view cannot exclude files")
+    if view == VIEW_ASSISTED and excluded:
+        raise BundleError("assisted view cannot exclude files")
+    if view == VIEW_AUTONOMOUS:
+        hashes = manifest.get("excluded_hashes")
+        if len(excluded) != 1 or not isinstance(hashes, dict) or set(hashes) != set(excluded):
+            raise BundleError("autonomous view is missing excluded hashes")
 
 
 def _semantic_from_stored(payload: Mapping[str, Any]) -> dict[str, Any]:

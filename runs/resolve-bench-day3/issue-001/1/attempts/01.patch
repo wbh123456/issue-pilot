@@ -1,0 +1,46 @@
+diff --git a/app/auth.py b/app/auth.py
+index 9e7ced6831cd405fc0d0e42150b50fa64834dc10..c0478d281e4bba956d24821f19ffb1ac9280a368 100644
+--- a/app/auth.py
++++ b/app/auth.py
+@@ -20,17 +20,33 @@ def create_token(user_id: int, expires_in_seconds: int = 3600) -> str:
+ 
+ 
+ def decode_token(token: str) -> dict:
+-    """Decode a signed JWT and return its payload."""
++    """Decode a signed JWT and return its payload.
++
++    Every token level failure (bad signature, expired, malformed, ...) is
++    reported as 401 so callers never see a server error for a stale token.
++    """
+     try:
+         return jwt.decode(token, SECRET, algorithms=[ALGO])
+     except jwt.InvalidSignatureError as exc:
+         raise HTTPException(status_code=401, detail="invalid token signature") from exc
++    except jwt.ExpiredSignatureError as exc:
++        raise HTTPException(status_code=401, detail="token expired") from exc
++    except jwt.InvalidTokenError as exc:
++        raise HTTPException(status_code=401, detail="invalid token") from exc
++
++
++def _user_id_from_payload(payload: dict) -> int:
++    """Extract the user_id claim, rejecting tokens that lack a usable one."""
++    user_id = payload.get("user_id")
++    if isinstance(user_id, bool) or not isinstance(user_id, int):
++        raise HTTPException(status_code=401, detail="invalid token claims")
++    return user_id
+ 
+ 
+ def get_current_user_id(token: str) -> int:
+     """Return the user_id claim from a valid token."""
+     payload = decode_token(token)
+-    return payload["user_id"]
++    return _user_id_from_payload(payload)
+ 
+ 
+ def require_admin(token: str) -> int:
+@@ -38,4 +54,4 @@ def require_admin(token: str) -> int:
+     payload = decode_token(token)
+     if payload.get("role") != "admin":
+         raise HTTPException(status_code=403, detail="admin required")
+-    return payload["user_id"]
++    return _user_id_from_payload(payload)

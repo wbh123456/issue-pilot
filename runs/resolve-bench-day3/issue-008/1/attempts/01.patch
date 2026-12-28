@@ -1,0 +1,37 @@
+diff --git a/app/orders.py b/app/orders.py
+index 351d01bececfde19be1534e29a6f2f7c8034077c..bd0e5bcc9e1c80e7a58d8a3f3ef8ded21a2a620c 100644
+--- a/app/orders.py
++++ b/app/orders.py
+@@ -13,13 +13,31 @@ def calculate_total(items: list[dict], tax_rate: float = 0.0) -> float:
+     return round(subtotal * (1 + tax_rate), 2)
+ 
+ 
++def _find_by_idempotency_key(user_id: int, key: str) -> dict | None:
++    """Return the order previously stored for ``key``, if any."""
++    for existing in _ORDERS:
++        if existing.get("idempotency_key") == key and existing.get("user_id") == user_id:
++            return existing
++    return None
++
++
+ def create_order(
+     user_id: int,
+     items: list[dict],
+     idempotency_key: str | None = None,
+     coupon: str | None = None,
+ ) -> dict:
+-    """Create a new order and return it."""
++    """Create a new order and return it.
++
++    Submitting the same ``idempotency_key`` twice replays the original order
++    instead of allocating stock, charging the customer, or sending another
++    receipt.
++    """
++    if idempotency_key:
++        replay = _find_by_idempotency_key(user_id, idempotency_key)
++        if replay is not None:
++            return replay
++
+     inventory.allocate_bin(items)
+ 
+     total = calculate_total(items)

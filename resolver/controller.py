@@ -14,6 +14,9 @@ from resolver.artifacts import save_attempt, seal_bundle
 from resolver.budget import BudgetExhausted, SharedBudget
 from resolver.checks import CheckCollector, resolve_image_id
 from resolver.contracts import (
+    REPRO_RELATIVE_PATH,
+    VIEW_ASSISTED,
+    VIEW_AUTONOMOUS,
     VIEW_LOCAL,
     CheckResult,
     CollectedChecks,
@@ -24,6 +27,7 @@ from resolver.contracts import (
     ResolveResult,
     Verification,
     canonical_json,
+    sha256_bytes,
     to_json_dict,
 )
 from resolver.tools import PolicyViolation, ResolverTools, schemas_for
@@ -44,30 +48,68 @@ EXIT_CODES = {
     "INFRA_ERROR": 3,
 }
 
-REPRO_PROMPT = """
-You are reproducing one software issue before any source edit is allowed.
-Read public files, run public tests, and submit an independent pytest module.
-The host writes that module to tests/_resolver/test_repro.py.
-Each target and control must be a top-level function named
-tests/_resolver/test_repro.py::test_...
-Each target needs a public evidence string and a unique assertion marker
-object {"message": "<exact text that appears in the assertion>"}.
-Example submit_repro arguments:
-{"source": "def test_sum_contract():\\n    assert result == 15, 'sum_1_to_5'\\n",
- "targets": ["tests/_resolver/test_repro.py::test_sum_contract"],
+_REPRO_EXAMPLE = """
+{"source": "def test_observed_behavior():\\n    assert observed == expected, 'behavior_marker'\\n",
+ "targets": ["tests/_resolver/test_repro.py::test_observed_behavior"],
  "controls": [],
- "evidence": {"tests/_resolver/test_repro.py::test_sum_contract": "start=1 end=5 expected 15"},
- "markers": {"tests/_resolver/test_repro.py::test_sum_contract": {"message": "sum_1_to_5"}}}
-Do not edit source files. Do not claim the issue is fixed.
-If a submission is rejected, use the returned error and submit once more.
+ "evidence": {"tests/_resolver/test_repro.py::test_observed_behavior": "public contract for the observed behavior"},
+ "markers": {"tests/_resolver/test_repro.py::test_observed_behavior": {"message": "behavior_marker"}}}
 """.strip()
+
+
+def repro_prompt(view: str) -> str:
+    """Reproduction instructions. The example is a format sample, not a task."""
+    lines = [
+        "You are reproducing one software issue before any source edit is allowed.",
+        "Read the public files in this view and submit a reproduction.",
+        "The host writes an independent module to tests/_resolver/test_repro.py.",
+        "Each generated target and control must be a top-level function named",
+        "tests/_resolver/test_repro.py::test_...",
+        "Each generated target needs a public evidence string and a unique assertion marker",
+        'object {"message": "<exact text that appears in the assertion>"}.',
+        "Example submit_repro arguments, showing format only:",
+        _REPRO_EXAMPLE,
+        "Do not edit source files. Do not claim the issue is fixed.",
+        "If a submission is rejected, use the returned error and submit once more.",
+    ]
+    if view == VIEW_ASSISTED:
+        lines.append(
+            "Assisted view: references may cite public node ids that already fail. "
+            "Use an empty source only when those nodes cover every symptom. "
+            "If a symptom has no failing public node, also submit an independent module."
+        )
+    elif view == VIEW_AUTONOMOUS:
+        lines.append(
+            "Autonomous view: some project tests are outside this view. "
+            "Submit an independent module. references are rejected."
+        )
+    else:
+        lines.append(
+            "References to existing tests are rejected in this view. Submit an independent module."
+        )
+    return "\n".join(lines)
+
+
+REPRO_PROMPT = repro_prompt(VIEW_LOCAL)
 
 REPAIR_PROMPT = """
 You are repairing one software issue after a frozen reproduction.
 Edit only tracked Python source files with a unique search-replace.
 Keep already passing behavior. Submit the patch when the frozen checks pass.
-Do not modify tests or the frozen reproduction.
+Do not modify tests, the frozen reproduction, or files outside this public view.
 """.strip()
+
+
+def prompt_fingerprint() -> str:
+    payload = "\n".join(
+        (
+            repro_prompt(VIEW_LOCAL),
+            repro_prompt(VIEW_ASSISTED),
+            repro_prompt(VIEW_AUTONOMOUS),
+            REPAIR_PROMPT,
+        )
+    )
+    return sha256_bytes(payload.encode("utf-8"))
 
 
 def resolve(
@@ -80,9 +122,11 @@ def resolve(
     budget: SharedBudget | None = None,
     harness_sha: str = "local",
 ) -> ResolveResult:
-    if req.view != VIEW_LOCAL:
-        return _result(work, "INFRA_ERROR", "UNSUPPORTED_VIEW", None, {}, started=time.monotonic())
     started = time.monotonic()
+    if req.view not in {VIEW_LOCAL, VIEW_ASSISTED, VIEW_AUTONOMOUS}:
+        return _result(work, "INFRA_ERROR", "UNSUPPORTED_VIEW", None, {}, started=started)
+    if work.public_view.name != req.view:
+        return _result(work, "INFRA_ERROR", "VIEW_MISMATCH", None, {}, started=started)
     budget = budget or SharedBudget(req.profile.budget)
     events: list[dict[str, Any]] = []
     trace: list[dict[str, Any]] = []
@@ -236,10 +280,16 @@ def _reproduce(req, work, client, model, checks, budget, events, trace, public_n
     before = None
     for _ in range(budget.repro_limit):
         tools = ResolverTools(
-            work, req.profile, checks=checks, budget=budget, phase="REPRODUCE", public_nodes=public_nodes
+            work,
+            req.profile,
+            checks=checks,
+            budget=budget,
+            phase="REPRODUCE",
+            public_nodes=public_nodes,
+            view_name=req.view,
         )
         messages = [
-            {"role": "system", "content": REPRO_PROMPT},
+            {"role": "system", "content": repro_prompt(req.view)},
             {
                 "role": "user",
                 "content": _user_context(req.issue, "REPRODUCE", budget, last_error if last_error != "NO_REPRO" else None),
@@ -258,6 +308,12 @@ def _reproduce(req, work, client, model, checks, budget, events, trace, public_n
                 return None, None, ("NEEDS_HUMAN", "BUDGET_EXHAUSTED")
             return None, None, ("NEEDS_HUMAN", "NO_REPRO")
         spec: ReproSpec = pending["spec"]
+        if req.view == VIEW_AUTONOMOUS:
+            rejected = _autonomous_repro_error(spec)
+            if rejected is not None:
+                last_error = rejected
+                _event(events, "repro_rejected", reason=last_error)
+                continue
         before = checks.run_repro(work.check_copy_from_base(), spec)
         infra = _check_infra(before, budget)
         if infra is not None:
@@ -284,6 +340,7 @@ def _repair(req, work, client, model, checks, budget, proof, baseline, feedback,
         phase="REPAIR",
         frozen_spec=proof.spec,
         public_nodes=public_nodes,
+        view_name=req.view,
     )
     messages = [
         {"role": "system", "content": REPAIR_PROMPT},
@@ -392,7 +449,7 @@ def _finish(
     if bundle is None:
         bundle = Path(".")
     verified = status == "VERIFIED" and patch is not None and proof is not None
-    report = _report(req.issue, status, reason, proof, patch, verification, extra_reason)
+    report = _report(req.issue, status, reason, proof, patch, verification, extra_reason, req.view)
     extra = {
         "trace.jsonl": b"".join(canonical_json(item) + b"\n" for item in trace),
         "report.md": report.encode("utf-8"),
@@ -418,6 +475,10 @@ def _finish(
                 "view": req.view,
                 "filter_rules_version": work.filter_rules_version,
                 "view_sha256": work.view_sha256,
+                "excluded_paths": list(work.public_view.excluded),
+                "excluded_hashes": dict(work.public_view.referenced),
+                "referenced_tests": _referenced_tests(work, proof),
+                "prompt_sha256": prompt_fingerprint(),
                 "image_id": image_id,
                 "status": status,
                 "reason": reason,
@@ -530,7 +591,7 @@ def _public_feedback(attempt: int, verification: Verification) -> dict[str, Any]
     }
 
 
-def _report(issue, status, reason, proof, patch, verification, extra_reason) -> str:
+def _report(issue, status, reason, proof, patch, verification, extra_reason, view: str) -> str:
     lines = [
         f"# Resolver report",
         "",
@@ -565,9 +626,37 @@ def _report(issue, status, reason, proof, patch, verification, extra_reason) -> 
         "Run `python cli.py verify --repo <repo> --run <this directory>` without a model key.",
         "",
         "## Limits",
-        "This run used the public local view. It is not an independent RESOLVED score.",
+        f"This run used the {view} public view. It is not an independent RESOLVED score.",
     ])
     return "\n".join(lines) + "\n"
+
+
+def _autonomous_repro_error(spec: ReproSpec) -> str | None:
+    prefix = REPRO_RELATIVE_PATH + "::"
+    if not spec.source:
+        return "autonomous reproduction must be an independent module"
+    for nodeid in tuple(spec.targets) + tuple(spec.controls):
+        if not nodeid.startswith(prefix):
+            return "autonomous reproduction must be an independent module"
+    return None
+
+
+def _referenced_tests(work, proof: FrozenRepro | None) -> list[dict[str, str]]:
+    if proof is None:
+        return []
+    prefix = REPRO_RELATIVE_PATH + "::"
+    rows: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for nodeid in tuple(proof.spec.targets) + tuple(proof.spec.controls):
+        if nodeid.startswith(prefix) or nodeid in seen:
+            continue
+        seen.add(nodeid)
+        path = nodeid.split("::", 1)[0]
+        blob = work.blobs.get(path)
+        if blob is None:
+            continue
+        rows.append({"nodeid": nodeid, "path": path, "sha256": sha256_bytes(blob)})
+    return rows
 
 
 def _map_abort(exc: LoopAbort) -> tuple[str, str]:

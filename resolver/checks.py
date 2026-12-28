@@ -9,7 +9,7 @@ import tempfile
 import time
 import uuid
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Any, Mapping, Sequence
 
 from harness.limits import MAX_TOOL_OUTPUT
 from resolver.contracts import (
@@ -493,21 +493,65 @@ class CheckCollector:
         return self._run_pytest(source, kind="regression", argv=_regression_argv(self.profile))
 
     def run_repro(self, source: Path, spec: ReproSpec) -> CheckResult:
-        if not spec.source:
+        prefix = REPRO_RELATIVE_PATH + "::"
+        declared = tuple(spec.targets) + tuple(spec.controls)
+        generated_ids = tuple(node for node in declared if node.startswith(prefix))
+        referenced = tuple(node for node in declared if not node.startswith(prefix))
+        if generated_ids and not spec.source:
             return incomplete_result("repro", "independent repro source is missing")
-        return self._run_pytest(
-            source,
-            kind="repro",
-            argv=_repro_argv(),
-            repro_source=spec.source,
-        )
+        if not spec.source and not referenced:
+            return incomplete_result("repro", "independent repro source is missing")
+        parts: list[CheckResult] = []
+        if spec.source:
+            generated = self._run_pytest(
+                source,
+                kind="repro",
+                argv=_repro_argv(),
+                repro_source=spec.source,
+            )
+            if not referenced:
+                return generated
+            parts.append(generated)
+        if referenced:
+            public = self.run_regression(source)
+            parts.append(slice_check(public, referenced))
+        if len(parts) == 1:
+            return parts[0]
+        return merge_checks(parts, kind="repro")
+
+    def run_explicit(
+        self,
+        source: Path,
+        nodeids: Sequence[str],
+        *,
+        extra_files: Mapping[str, str] | None = None,
+        kind: str = "explicit",
+    ) -> CheckResult:
+        """Run an explicit pytest path or node id in a fresh process."""
+        if not nodeids:
+            return incomplete_result(kind, "no explicit tests were requested")
+        argv = [
+            "pytest",
+            "-p",
+            OBSERVER_PLUGIN,
+            "-p",
+            "no:cacheprovider",
+            *[str(node) for node in nodeids],
+            "-q",
+        ]
+        return self._run_pytest(source, kind=kind, argv=argv, extra_files=extra_files)
 
     def run_lint(self, source: Path) -> CheckResult:
         if self.profile.lint_argv is None:
             return not_configured_lint()
         return self._run_ruff(source)
 
-    def _prepare_copy(self, source: Path, repro_source: str | None) -> tuple[Path, Path, Path]:
+    def _prepare_copy(
+        self,
+        source: Path,
+        repro_source: str | None,
+        extra_files: Mapping[str, str] | None = None,
+    ) -> tuple[Path, Path, Path]:
         parent = Path(tempfile.mkdtemp(prefix="check-", dir=self.work_root))
         project = parent / "project"
         _copy_project(source, project)
@@ -515,6 +559,7 @@ class CheckCollector:
             target = project.joinpath(*PurePosixPath(REPRO_RELATIVE_PATH).parts)
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(repro_source, encoding="utf-8", newline="\n")
+        _write_extra_files(project, extra_files or {})
         results = _new_results_dir(parent)
         return parent, project, results
 
@@ -525,12 +570,13 @@ class CheckCollector:
         kind: str,
         argv: list[str],
         repro_source: str | None = None,
+        extra_files: Mapping[str, str] | None = None,
     ) -> CheckResult:
         check_id = uuid.uuid4().hex
         parent = None
         try:
             timeout = self.clock.command_timeout()
-            parent, project, results = self._prepare_copy(source, repro_source)
+            parent, project, results = self._prepare_copy(source, repro_source, extra_files)
             with SandboxRunner(
                 project,
                 task_id=f"resolver-{kind}",
@@ -635,6 +681,83 @@ class CheckCollector:
         finally:
             if parent is not None:
                 _rmtree(parent)
+
+
+def slice_check(result: CheckResult, nodeids: Sequence[str]) -> CheckResult:
+    """Keep only the requested nodes so a public run can back a referenced repro."""
+    wanted = tuple(dict.fromkeys(nodeids))
+    missing = [node for node in wanted if node not in result.nodes]
+    nodes = {node: result.nodes[node] for node in wanted if node in result.nodes}
+    error = result.error
+    if missing:
+        text = "missing nodes: " + ", ".join(missing)
+        error = f"{error}; {text}" if error else text
+    complete = bool(result.complete and not missing and not result.collection_errors)
+    return CheckResult(
+        nodes=nodes,
+        failures={key: result.failures[key] for key in nodes if key in result.failures},
+        lint=(),
+        complete=complete,
+        collected=wanted if not missing else tuple(nodes),
+        reports=tuple(item for item in result.reports if item.nodeid in nodes),
+        collection_errors=result.collection_errors,
+        exit_code=result.exit_code,
+        error=error,
+        check_id=result.check_id,
+        kind="repro",
+        fingerprints={key: result.fingerprints[key] for key in nodes if key in result.fingerprints},
+        imported_modules=dict(result.imported_modules),
+    )
+
+
+def merge_checks(parts: Sequence[CheckResult], *, kind: str) -> CheckResult:
+    if not parts:
+        return incomplete_result(kind, "no check results to merge")
+    if any(not part.complete for part in parts):
+        errors = [part.error for part in parts if part.error]
+        return incomplete_result(kind, "; ".join(errors) or "incomplete check")
+    nodes: dict[str, str] = {}
+    failures: dict[str, str] = {}
+    fingerprints: dict[str, str] = {}
+    reports: list[NodeReport] = []
+    imported: dict[str, str] = {}
+    for part in parts:
+        overlap = set(nodes) & set(part.nodes)
+        if overlap:
+            return incomplete_result(kind, "duplicate nodes in merged checks")
+        nodes.update(part.nodes)
+        failures.update(part.failures)
+        fingerprints.update(part.fingerprints)
+        reports.extend(part.reports)
+        imported.update(part.imported_modules)
+    return CheckResult(
+        nodes=nodes,
+        failures=failures,
+        lint=(),
+        complete=True,
+        collected=tuple(nodes),
+        reports=tuple(reports),
+        exit_code=0 if all(status == "PASS" for status in nodes.values()) else 1,
+        kind=kind,
+        fingerprints=fingerprints,
+        imported_modules=imported,
+    )
+
+
+def _write_extra_files(project: Path, extra_files: Mapping[str, str]) -> None:
+    for relative, text in extra_files.items():
+        if (
+            not isinstance(relative, str)
+            or not isinstance(text, str)
+            or not relative
+            or "\\" in relative
+            or relative.startswith("/")
+            or ".." in PurePosixPath(relative).parts
+        ):
+            raise CheckError(f"illegal extra file: {relative}")
+        target = project.joinpath(*PurePosixPath(relative).parts)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text, encoding="utf-8", newline="\n")
 
 
 def _function_names(source: str) -> list[str]:

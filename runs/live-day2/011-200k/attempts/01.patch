@@ -1,0 +1,23 @@
+diff --git a/app/orders.py b/app/orders.py
+index 351d01bececfde19be1534e29a6f2f7c8034077c..c481015ccb0a098c6f305f7c0a75a300ec25442f 100644
+--- a/app/orders.py
++++ b/app/orders.py
+@@ -25,7 +25,6 @@ def create_order(
+     total = calculate_total(items)
+     if coupon:
+         total = pricing.apply_coupon(total, coupon)
+-        total = pricing.apply_coupon(total, coupon)
+ 
+     payments.charge(user_id, total, items)
+ 
+@@ -59,6 +58,10 @@ def refund_order(order_id: int) -> dict:
+ 
+     order = get_order(order_id)
+     payments.refund(order)
++    if order["status"] != "refunded":
++        for item in order.get("items") or []:
++            sku = item.get("sku") or "widget"
++            inventory.release(sku, int(item.get("qty", 1)))
+     order["status"] = "refunded"
+     audit.record_sale(order["user_id"], order_id, float(order["total"]))
+     ledger.record_void(order["user_id"], float(order["total"]), f"order:{order_id}")

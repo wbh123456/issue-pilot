@@ -14,15 +14,18 @@ from collections.abc import Callable
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
-from typing import Iterable
+from typing import Iterable, Mapping
 
 from resolver import _git
 from resolver.contracts import (
     FILTER_RULES_VERSION,
     REPRO_RELATIVE_PATH,
+    VIEW_LOCAL,
     Patch,
+    PublicView,
     RepoProfile,
     WorkspaceError,
+    build_public_view,
     canonical_json,
     host_cannot_represent,
     is_credential_path,
@@ -102,12 +105,17 @@ def _validate_entry_path(path: str) -> str:
 
 
 def _collect_visible_entries(
-    repo: Path, sha: str
-) -> tuple[list[dict[str, str]], dict[str, bytes]]:
+    repo: Path,
+    sha: str,
+    excluded: tuple[str, ...] = (),
+) -> tuple[list[dict[str, str]], dict[str, bytes], dict[str, str]]:
+    """Collect tracked blobs. Excluded paths are hashed and then omitted."""
     raw_entries = _git.ls_tree(repo, sha)
+    excluded_set = set(excluded)
     seen_lower: dict[str, str] = {}
     visible: list[dict[str, str]] = []
     blobs: dict[str, bytes] = {}
+    referenced: dict[str, str] = {}
     for mode, obj_type, oid, path in raw_entries:
         _validate_entry_path(path)
         lowered = path.lower()
@@ -121,19 +129,27 @@ def _collect_visible_entries(
             raise WorkspaceError(f"submodules are not supported: {path}")
         if obj_type != "blob" or mode not in _REGULAR_MODES:
             raise WorkspaceError(f"unsupported git entry {mode} {obj_type} {path}")
-        if is_credential_path(path):
-            continue
         data = _git.cat_file_blob(repo, oid)
         digest = sha256_bytes(data)
+        if path in excluded_set:
+            if is_credential_path(path):
+                raise WorkspaceError(f"excluded path is not a public test file: {path}")
+            referenced[path] = digest
+            continue
+        if is_credential_path(path):
+            continue
         visible.append({"path": path, "git_mode": mode, "sha256": digest, "oid": oid})
         blobs[path] = data
+    missing = sorted(excluded_set - set(referenced))
+    if missing:
+        raise WorkspaceError(f"excluded path is not a tracked file: {', '.join(missing)}")
     visible.sort(key=lambda item: item["path"])
     if REPRO_RELATIVE_PATH in blobs or any(
         item["path"] == "tests/_resolver" or item["path"].startswith("tests/_resolver/")
         for item in visible
     ):
         raise WorkspaceError("reserved reproduction path already exists in the snapshot")
-    return visible, blobs
+    return visible, blobs, referenced
 
 
 def _manifest_digest(entries: Iterable[dict[str, str]]) -> tuple[list[list[str]], str]:
@@ -297,6 +313,7 @@ class Workspace:
         view_sha256: str,
         base_tree: str,
         out: Path | None,
+        public_view: PublicView | None = None,
     ) -> None:
         self.repo = repo
         self.base_sha = base_sha
@@ -309,6 +326,7 @@ class Workspace:
         self.view_sha256 = view_sha256
         self.base_tree = base_tree
         self.out = out
+        self.public_view = public_view or build_public_view(VIEW_LOCAL)
         self.filter_rules_version = FILTER_RULES_VERSION
         self._copies: list[Path] = []
 
@@ -427,7 +445,13 @@ class Workspace:
                 self._copies.remove(dest)
 
     @contextmanager
-    def apply_checked(self, patch: Patch) -> Iterator[Path]:
+    def apply_checked(self, patch: Patch, *, require_tree_digest: bool = True) -> Iterator[Path]:
+        """Apply a candidate. Scoring sets ``require_tree_digest`` false on a full tree.
+
+        A patch exported from a masked view carries that view's whole-tree digest.
+        Replaying it on the same masked view still checks the digest. Scoring applies
+        the same bytes to an unmasked tree and checks paths plus source bytes instead.
+        """
         if sha256_bytes(patch.data) != patch.sha256:
             raise WorkspaceError("patch hash does not match patch bytes")
         git_copy = self._materialize_git_copy()
@@ -458,9 +482,10 @@ class Workspace:
                     changed.append(path)
             if tuple(sorted(changed)) != tuple(patch.paths):
                 raise WorkspaceError("applied path set does not match the candidate")
-            digest = tree_sha256(git_copy, self.entries)
-            if digest != patch.tree_sha256:
-                raise WorkspaceError("applied tree digest does not match the candidate")
+            if require_tree_digest:
+                digest = tree_sha256(git_copy, self.entries)
+                if digest != patch.tree_sha256:
+                    raise WorkspaceError("applied tree digest does not match the candidate")
             check_root = self._project_copy_without_git(git_copy)
             try:
                 yield check_root
@@ -484,6 +509,7 @@ def open_workspace(
     profile: RepoProfile,
     *,
     out: Path | None,
+    view: PublicView | None = None,
 ) -> Iterator[Workspace]:
     root = _require_repo_root(repo)
     if len(base_sha) != 40 or any(ch not in "0123456789abcdef" for ch in base_sha):
@@ -492,7 +518,12 @@ def open_workspace(
     if resolved != base_sha:
         raise WorkspaceError("base_sha does not match the repository object")
     out_path = _validate_out(root, out)
-    entries, blobs = _collect_visible_entries(root, base_sha)
+    selected = view or build_public_view(VIEW_LOCAL)
+    for path in selected.excluded:
+        if not path_is_under_root(path, profile.test_roots):
+            raise WorkspaceError(f"excluded path is outside test roots: {path}")
+    entries, blobs, referenced = _collect_visible_entries(root, base_sha, selected.excluded)
+    selected = PublicView(name=selected.name, excluded=selected.excluded, referenced=referenced)
     _rows, view_sha256 = _manifest_digest(entries)
 
     temp_parent = Path(tempfile.gettempdir()).resolve()
@@ -511,6 +542,10 @@ def open_workspace(
         base = temp_root / "base"
         edit = temp_root / "edit"
         _write_snapshot(base, entries, blobs)
+        for relative in selected.excluded:
+            parent = PurePosixPath(relative).parent
+            if str(parent) != ".":
+                base.joinpath(*parent.parts).mkdir(parents=True, exist_ok=True)
         _ensure_profile_roots(base, profile)
         base_tree = _init_index(base, entries, blobs)
         _copy_tree_bytes(base, edit)
@@ -529,7 +564,40 @@ def open_workspace(
             view_sha256=view_sha256,
             base_tree=base_tree,
             out=out_path,
+            public_view=selected,
         )
         yield work
     finally:
         _rmtree(temp_root)
+
+
+def assert_sealed_view(work: Workspace, manifest: Mapping[str, object]) -> None:
+    """Fail closed when a replay view does not match the sealed rules and hashes."""
+    name = str(manifest.get("view") or VIEW_LOCAL)
+    if name != work.public_view.name:
+        raise WorkspaceError("public view name does not match the bundle")
+    raw_excluded = manifest.get("excluded_paths") or ()
+    if not isinstance(raw_excluded, (list, tuple)) or any(not isinstance(item, str) for item in raw_excluded):
+        raise WorkspaceError("excluded paths are malformed")
+    if tuple(raw_excluded) != work.public_view.excluded:
+        raise WorkspaceError("excluded paths do not match the bundle")
+    if str(manifest.get("view_sha256") or "") != work.view_sha256:
+        raise WorkspaceError("public view hash does not match the bundle")
+    sealed = manifest.get("excluded_hashes") or {}
+    if not isinstance(sealed, Mapping):
+        raise WorkspaceError("excluded hashes are malformed")
+    actual = {str(key): str(value) for key, value in work.public_view.referenced.items()}
+    recorded = {str(key): str(value) for key, value in sealed.items()}
+    if recorded != actual:
+        raise WorkspaceError("referenced test hashes do not match the bundle")
+    rows = manifest.get("referenced_tests") or []
+    if not isinstance(rows, list):
+        raise WorkspaceError("referenced tests are malformed")
+    for row in rows:
+        if not isinstance(row, Mapping):
+            raise WorkspaceError("referenced tests are malformed")
+        path = str(row.get("path") or "")
+        digest = str(row.get("sha256") or "")
+        blob = work.blobs.get(path)
+        if blob is None or sha256_bytes(blob) != digest:
+            raise WorkspaceError("referenced test content hash mismatch")

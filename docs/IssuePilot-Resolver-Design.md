@@ -4,7 +4,7 @@
 
 > **决策摘要**　沿用 `issue-pilot` 仓库，保留 V0、V1、V2 和现有命令。新增 `resolve`、`verify` 和 `resolve-bench` 三个入口，共用一个可注入工具的 ReAct 循环。先在原版证明问题存在，再允许编辑。交付物是一份可在干净副本上独立复验的源码补丁。
 
-**实现起点**　[主仓库 e1dcc16](https://github.com/wbh123456/issue-pilot/tree/e1dcc1674fc127248167ee1313da8ca9a8b86fc1) · [基准仓库 f7dbd40](https://github.com/wbh123456/issue-pilot-benchmark/tree/f7dbd4000d94dc5aab3835698dc3cb3bbd3eabc7)。下文的新增接口、工时和质量目标均为设计约定，尚未实现或实测。建议将本文存入 `docs/RESOLVER_DESIGN.md`。
+**实现起点**　[主仓库 e1dcc16](https://github.com/wbh123456/issue-pilot/tree/e1dcc1674fc127248167ee1313da8ca9a8b86fc1) · [基准仓库 f7dbd40](https://github.com/wbh123456/issue-pilot-benchmark/tree/f7dbd4000d94dc5aab3835698dc3cb3bbd3eabc7)。Day 1–3 已实现。第 7.4 节记录六题实测；质量目标和真实外仓验证尚未达到。
 
 ## 1. Background · 背景
 
@@ -153,7 +153,7 @@ lint_argv = ["ruff", "check", "app", "--output-format=json", "--no-cache"]
 
 [budget]
 model_calls = 24
-total_tokens = 100000
+total_tokens = 200000
 wall_seconds = 900
 command_seconds = 60
 repro_submissions = 2
@@ -258,7 +258,7 @@ def run(req, work, client):
 
 同一响应中的工具调用按顺序校验。阶段结束后拒绝同批剩余调用，不能用一次响应先提交复现再直接编辑。模型无工具调用时，宿主只检查是否已留有效证据或源码差异。没有证据时停止，无权跳过任何检查。
 
-**上下文与预算。** 复现阶段提示模型输出“症状、依据、可观察断言”。修复阶段保留 Issue、证据摘要、关键文件、最近失败和增量 diff，丢弃重复日志。错误反馈必须指出失败检查、期望、实际、有关位置和与基线的差异。调用前检查剩余时间和估计输入，限制输出长度。调用后按提供方 usage 累加输入与输出，缺失则标记估算并保守扣减。100k 是调度预算，最终用量可能因估算产生少量偏差。所有阶段共享计数，禁止每次重试重置。只重试可修复的断言、明确的新回归或新增 lint。
+**上下文与预算。** 复现阶段提示模型输出“症状、依据、可观察断言”。修复阶段保留 Issue、证据摘要、关键文件、最近失败和增量 diff，丢弃重复日志。错误反馈必须指出失败检查、期望、实际、有关位置和与基线的差异。调用前检查剩余时间和估计输入，限制输出长度。调用后按提供方 usage 累加输入与输出，缺失则标记估算并保守扣减。每题 200,000 tokens 是调度预算，最终用量可能因估算产生少量偏差。所有阶段共享计数，禁止每次重试重置。只重试可修复的断言、明确的新回归或新增 lint。
 
 **示例反馈**　假设 011 的首轮仅修好价格，宿主可把下面的公开证据传回修复阶段。数值用于演示，不代表运行日志。
 
@@ -398,6 +398,20 @@ python cli.py resolve-bench --mode assisted \
 python cli.py resolve-bench --mode autonomous --split all --n 3
 ```
 
+**Day 3 实测。** 自主六题批次保存在 `runs/resolve-bench-day3`。模型 `deepseek-v4-flash`，温度 0，镜像 `sha256:5404cb26278ef97ed6b6c374b39b678c9f6735d41967716370c7e4b09231e748`，基准 `f7dbd4000d94dc5aab3835698dc3cb3bbd3eabc7`，每题 200,000 tokens、24 次调用、900 秒。清单记录的 harness HEAD 是 `2de8302`；这次运行使用的是当时尚未提交的 Day 3 工作树。提示指纹 `d57e711f6aa43e2a5517dec3ff2023268ceac0ae77f359a0d51cd555156d43f9`，配置指纹 `738904b6dd648c8b5a12b4d21ba1564c931f00224940f10a55c6fead7d86f319`。
+
+| 指标 | 结果 |
+|---|---|
+| 机械有效复现 | 3/6，尚未人工复核，不能记成至少 5/6 |
+| 解决 | 2/6，未达到至少 3/6 |
+| 误放 | 1/3。issue-008 已交付且复验通过，隐藏节点失败 |
+| 重放 | 3/3。三份已交付补丁都是 `REPLAY_PASS` |
+| 新增回归 | 0/3 |
+| 成本 | 六题合计 530,927 tokens；每解一题 265,463 tokens |
+| 重试净收益 | 0。没有一轮独立判错后由下一轮改对 |
+
+issue-001 与 issue-003 记为 `RESOLVED`。issue-012 与 issue-015 在复现阶段触发策略拒绝，没有候选。issue-016 在复现阶段用到 194,321 tokens 后预算耗尽，也没有候选。批次完整计分，退出码 0。质量目标未全部达到。三份已交付补丁随后在无模型进程中复验，记录分别在 `runs/resolve-bench-day3/issue-001/1.replay-4f8912217f36`、`issue-003/1.replay-db33ecb27853` 和 `issue-008/1.replay-f0d9ae90cc07`，结果都是 `REPLAY_PASS`。`src/` 夹具只验证了第二种目录布局下的遮蔽，不是真实外仓验证。
+
 **比较边界。** 两种模式同时改变了测试可见性和复现要求，只能衡量整体难度差异。若想单独量化“强制复现”的作用，需在同一遮蔽视图、模型、工具和预算下对比直接修复与先复现再修复，以独立目标测试、gold 和无回归为共同终点。
 
 每个批次保存 manifest、逐题 results.jsonl 和 summary.md。每行最少包含 task_id、mode、repeat、status、repro_valid、candidate_hash、replay、target、gold、new_regressions、score、attempts、tokens、duration_s、reason。以 task_id、mode、repeat 唯一标识运行，禁止用成功重跑覆盖失败。
@@ -426,11 +440,13 @@ python cli.py resolve-bench --mode autonomous --split all --n 3
 
 **验收清单**
 
-- [ ] 原仓库与旧命令不受影响，脚本模型和 Docker 负例通过。
-- [ ] 展示一次成功修复与一次部分修复被拒绝，能解释每次重试的证据。
-- [ ] 在没有模型密钥的新进程重放所有交付补丁，留存每次结果。
-- [ ] 独立核对六题的分子、分母、误放和未知数，保存逐题输出。
-- [ ] 单列外仓状态，未达到的质量目标保留为未完成项。
+- [x] 原仓库与旧命令不受影响，脚本模型和 Docker 负例通过。
+- [x] 展示一次成功修复与一次部分修复被拒绝，能解释每次重试的证据。
+- [x] 在没有模型密钥的新进程重放所有交付补丁，留存每次结果。
+- [x] 独立核对六题的分子、分母、误放和未知数，保存逐题输出。
+- [x] 单列外仓状态，未达到的质量目标保留为未完成项。
+
+工程完成：非 Docker 套件通过；Resolver Docker 测试通过，包括 002 正确修复、002 破坏 `average`、011 只修折扣。基准工作树仍在 `f7dbd40`，`tests/_gold` 没有留下。固定基准达标：未达到。解决 2/6，机械复现 3/6 且待人工复核，误放 1/3。真实跨仓验证：未做。
 
 ## 8. Future Improvements · 后续演进
 

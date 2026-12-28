@@ -9,6 +9,7 @@ from typing import Any, Mapping
 
 from resolver.checks import BudgetClock, CheckCollector, resolve_image_id
 from resolver.contracts import (
+    REPRO_RELATIVE_PATH,
     CheckResult,
     CollectedChecks,
     Delta,
@@ -18,13 +19,14 @@ from resolver.contracts import (
     Patch,
     ReproSpec,
     Verification,
+    build_public_view,
     check_result_to_dict,
     host_status_for,
     replay_status_for,
     sha256_bytes,
     to_json_dict,
 )
-from resolver.workspace import Workspace, WorkspaceError, open_workspace
+from resolver.workspace import Workspace, WorkspaceError, assert_sealed_view, open_workspace
 
 _SKIP_LIKE = {"SKIP", "XFAIL"}
 _FAIL_LIKE = {"FAIL", "ERROR"}
@@ -428,6 +430,20 @@ def verify_candidate(
     )
 
 
+def _assert_reference_records(work: Workspace, proof: FrozenRepro, manifest: Mapping[str, Any]) -> None:
+    prefix = REPRO_RELATIVE_PATH + "::"
+    expected: list[str] = []
+    for nodeid in tuple(proof.spec.targets) + tuple(proof.spec.controls):
+        if not str(nodeid).startswith(prefix):
+            expected.append(str(nodeid))
+    rows = manifest.get("referenced_tests") or []
+    if not isinstance(rows, list):
+        raise WorkspaceError("referenced tests are malformed")
+    found = [str(row.get("nodeid")) for row in rows if isinstance(row, Mapping)]
+    if len(found) != len(rows) or sorted(found) != sorted(expected):
+        raise WorkspaceError("referenced test record does not match the frozen spec")
+
+
 def _semantic_equal(left: Mapping[str, Any], right: Mapping[str, Any]) -> bool:
     return to_json_dict(left) == to_json_dict(right)
 
@@ -463,9 +479,11 @@ def verify(repo: Path, bundle: Path) -> Verification:
     clock = BudgetClock(run.profile.budget.wall_seconds, run.profile.budget.command_seconds)
     checks = CheckCollector(run.profile, image_id=image_id, clock=clock)
     try:
-        with open_workspace(repo, run.base_sha, run.profile, out=None) as work:
-            if work.view_sha256 != run.view_sha256:
-                raise WorkspaceError("public view hash does not match the bundle")
+        excluded = tuple(run.manifest.get("excluded_paths") or ())
+        view = build_public_view(str(run.manifest.get("view") or "local"), excluded)
+        with open_workspace(repo, run.base_sha, run.profile, out=None, view=view) as work:
+            assert_sealed_view(work, run.manifest)
+            _assert_reference_records(work, run.proof, run.manifest)
             before = checks.collect(work.check_copy_from_base(), run.proof)
             recorded = run.baseline_semantic
             current = semantic_checks(before)

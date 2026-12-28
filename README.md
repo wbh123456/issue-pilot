@@ -488,6 +488,9 @@ as an installable CLI.
 | `sandbox build` | Build `issue-pilot-sandbox:py312` |
 | `runs` / `review` / `resume` | Inspect and continue approval sessions |
 | `mcp serve` / `mcp demo` | Three-tool stdio MCP demonstration |
+| `resolve` | Reproduce an issue and repair it in a public view |
+| `verify` | Replay one delivered bundle without a model |
+| `resolve-bench` | Score autonomous or assisted runs independently |
 
 ```bash
 # Baseline vs Plan-Execute only
@@ -506,7 +509,48 @@ python cli.py retrieve --split ablation --embedder hashing
 # MCP is a demo; live V0/V1/V2 tools are dispatched directly
 python cli.py mcp demo --repo ../issue-pilot-benchmark \
   --path app/auth.py --query decode_token
+
+# Day 3 resolver batch: 200,000 tokens, 24 calls, and 900 seconds per task
+python cli.py resolve-bench --mode autonomous \
+  --tasks issue-001,issue-003,issue-008,issue-012,issue-015,issue-016 --n 1
 ```
+
+`resolve-bench` keeps task ids, test commands, and gold on the evaluator
+side. `VERIFIED` means the public checks passed. `RESOLVED` is a later
+offline score: the delivered patch must replay, the original target file and
+hidden gold node must pass, and the full public suite must gain no new
+regression. The live profile is `profiles/benchmark.toml`.
+
+## Resolver results
+
+The autonomous six-task batch is `runs/resolve-bench-day3`. It used
+`deepseek-v4-flash`, temperature 0, sandbox image
+`sha256:5404cb26278ef97ed6b6c374b39b678c9f6735d41967716370c7e4b09231e748`,
+and benchmark `f7dbd4000d94dc5aab3835698dc3cb3bbd3eabc7`. The manifest records
+harness HEAD `2de8302`; the Day 3 code that produced the batch was still in
+the working tree.
+
+| Measure | Result |
+| --- | --- |
+| Mechanical reproduction, not yet reviewed | 3/6 |
+| `RESOLVED` | 2/6 |
+| False accept among delivered patches | 1/3 |
+| Replay of delivered patches | 3/3 |
+| New regressions in delivered patches | 0/3 |
+| Tokens across all six runs | 530,927 |
+| Tokens per resolution | 265,463 |
+
+Issues 001 and 003 resolved. Issue 008 was delivered and replayed, then its
+hidden test failed. Issues 012 and 015 stopped on a policy violation before
+producing a patch. Issue 016 exhausted the token budget during reproduction
+and also produced no patch. The 5/6 reproduction and 3/6 resolution targets
+were not met. The three delivered patches were replayed without a model and
+each record is stored beside its bundle. A second `src/` layout fixture
+checked masking only; it is not validation on an external repository.
+
+The non-Docker suite passed 479 tests. The resolver Docker tests passed,
+including the correct issue-002 fix, the issue-002 change that also breaks
+`average`, and the issue-011 coupon-only patch.
 
 ## Repository layout
 
@@ -523,6 +567,8 @@ issue-pilot/
 ├── eval/
 │   ├── dataset.json        # Task definitions and benchmark provenance
 │   ├── gold/               # Hidden evaluator tests
+│   ├── resolve_runner.py   # resolve-bench batches
+│   ├── resolve_score.py    # Independent RESOLVED scoring
 │   ├── runner.py           # Solve, resume, gold scoring, run records
 │   ├── matrix.py           # Controlled benchmark matrices
 │   ├── retrieval.py        # Offline retrieval evaluation
@@ -532,6 +578,7 @@ issue-pilot/
 │   ├── permissions.py      # Command policy
 │   ├── checkpoint.py       # SQLite checkpointer
 │   └── mcp_*.py            # MCP demonstration
+├── resolver/               # Reproduce, repair, and model-free replay
 ├── retrieval/              # Chunking, lexical/dense search, fusion, indexing
 ├── sandbox/                # Dockerfile, image checks, and task runner
 ├── tests/                  # Harness unit and Docker integration tests

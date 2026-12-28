@@ -84,7 +84,7 @@ def run_loop(*, client, model, messages, tool_schemas, dispatch,
 
 在 `resolver/budget.py` 新增 `SharedBudget`，持有 [BudgetClock](../resolver/checks.py) 和可变用量计数；原 `Budget` 仍是不可变配置。读完 profile 即启动时钟，同一个 `clock` 传给 `CheckCollector`。不得在切换阶段、修订复现或重试时重新构造。
 
-- [默认配置](../profiles/benchmark.toml)：24 次模型调用、100,000 tokens、总时长 900 秒、单条检查 60 秒。复现提交和候选各取 `min(配置值, 2)`，允许配置收紧到 1。
+- [默认配置](../profiles/benchmark.toml)：24 次模型调用、200,000 tokens、总时长 900 秒、单条检查 60 秒。复现提交和候选各取 `min(配置值, 2)`，允许配置收紧到 1。
 - 请求前检查剩余时间、调用数及含工具定义的输入估算，限制最大输出和请求超时。发送前记一次调用；仅新路径关闭 SDK 隐式重试，避免一次计数对应多次请求。返回后先按 usage 扣输入与输出，缺失时保守估算并标记 `estimated`，再分发工具。
 - 最后一次允许的响应仍可提交候选；没有模型调用额度不妨碍宿主继续验证。若实际 token 已超限或总时间已用尽，停止后续操作，记 `NEEDS_HUMAN / BUDGET_EXHAUSTED`。单独命令超时且总时间尚有余额为 `INFRA_ERROR`。
 - 测试用假时钟和固定 usage，覆盖跨阶段累计、最后一次响应、缺失 usage、模型请求超时与 Docker 超时。独立 `verify` 另起时钟，不改生成计数。

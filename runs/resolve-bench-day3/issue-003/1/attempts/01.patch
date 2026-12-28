@@ -1,0 +1,17 @@
+diff --git a/app/validators.py b/app/validators.py
+index fae8e922e16bee91f959b39012d1ee113bfc9f5d..92baaef14f54485b46132c9b0900b6b8dc32c1f9 100644
+--- a/app/validators.py
++++ b/app/validators.py
+@@ -7,9 +7,9 @@ _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+ 
+ def is_valid_email(s: str) -> bool:
+     """Return True if ``s`` looks like an email address."""
+-    if not s:
+-        return True
+-    return bool(_EMAIL_RE.match(s))
++    if not s or not s.strip():
++        return False
++    return _EMAIL_RE.fullmatch(s.strip()) is not None
+ 
+ 
+ def is_strong_password(p: str) -> bool:

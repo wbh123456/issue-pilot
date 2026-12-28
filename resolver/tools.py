@@ -9,6 +9,8 @@ from typing import Any, Mapping
 from harness.limits import truncate_output
 from resolver.contracts import (
     REPRO_RELATIVE_PATH,
+    VIEW_ASSISTED,
+    VIEW_LOCAL,
     CheckResult,
     FailureMarker,
     ProfileError,
@@ -84,6 +86,7 @@ class ResolverTools:
         phase: str,
         frozen_spec: ReproSpec | None = None,
         public_nodes: tuple[str, ...] = (),
+        view_name: str = VIEW_LOCAL,
     ) -> None:
         self.work = work
         self.profile = profile
@@ -92,6 +95,7 @@ class ResolverTools:
         self.phase = phase
         self.frozen_spec = frozen_spec
         self.public_nodes = tuple(public_nodes)
+        self.view_name = view_name
         self.pending_repro: dict[str, Any] | None = None
         self.repro_error: str | None = None
         self.patch_submitted = False
@@ -201,10 +205,12 @@ class ResolverTools:
         raise PolicyViolation(f"unknown test selector: {selector}")
 
     def _tool_submit_repro(self, args: dict[str, Any]) -> ToolOutcome:
-        _reject_extra(args, {"source", "targets", "controls", "evidence", "markers"})
+        _reject_extra(args, {"source", "targets", "controls", "evidence", "markers", "references"})
         self.budget.consume_repro_submission()
         try:
-            spec = parse_repro_submission(args)
+            spec = parse_repro_submission(
+                args, allow_references=self.view_name == VIEW_ASSISTED
+            )
         except (ValueError, ProfileError) as exc:
             self.repro_error = str(exc)
             return ToolOutcome(f"Error: invalid reproduction: {exc}", stop=True, skip_rest=True)
@@ -264,22 +270,45 @@ class ResolverTools:
         return ToolOutcome("patch submitted", stop=True, skip_rest=True)
 
 
-def parse_repro_submission(args: Mapping[str, Any]) -> ReproSpec:
-    source = args.get("source")
-    if not isinstance(source, str) or not source.strip():
-        raise ValueError("source must be a non-empty string")
-    if len(source) > MAX_SOURCE_CHARS:
+def parse_repro_submission(args: Mapping[str, Any], *, allow_references: bool = False) -> ReproSpec:
+    """Parse a generated module, assisted references to public nodes, or both."""
+    references = _string_tuple(args.get("references") or [], "references")
+    if references and not allow_references:
+        raise ValueError("references are not available in this view")
+    source_raw = args.get("source", "")
+    if source_raw is None:
+        source_raw = ""
+    if not isinstance(source_raw, str):
+        raise ValueError("source must be a string")
+    if len(source_raw) > MAX_SOURCE_CHARS:
         raise ValueError("source is too long")
-    if "assert False" in source or "assert 0" in source:
+    source = source_raw if source_raw.strip() else None
+    if source and ("assert False" in source or "assert 0" in source):
         raise ValueError("unconditional failures are not a reproduction")
-    targets = _string_tuple(args.get("targets"), "targets")
+    generated = _string_tuple(args.get("targets"), "targets")
     controls = _string_tuple(args.get("controls") or [], "controls")
-    if not targets:
+    if not generated and not references:
         raise ValueError("targets must not be empty")
+    if source is None and generated:
+        raise ValueError("source must be a non-empty string")
+    if source is None and not references:
+        raise ValueError("source must be a non-empty string")
+    targets = tuple(references) + tuple(generated)
     if len(set(targets)) != len(targets) or len(set(controls)) != len(controls):
         raise ValueError("duplicate test ids")
     if set(targets) & set(controls):
         raise ValueError("targets and controls overlap")
+    for nodeid in references:
+        _require_public_node(nodeid)
+    for nodeid in generated:
+        _require_repro_node(nodeid)
+    for nodeid in controls:
+        if nodeid.startswith(REPRO_RELATIVE_PATH + "::"):
+            _require_repro_node(nodeid)
+        elif allow_references:
+            _require_public_node(nodeid)
+        else:
+            raise ValueError(f"test id must belong to {REPRO_RELATIVE_PATH}")
     evidence = args.get("evidence")
     if not isinstance(evidence, dict):
         raise ValueError("evidence must be an object")
@@ -288,33 +317,33 @@ def parse_repro_submission(args: Mapping[str, Any]) -> ReproSpec:
         raise ValueError("markers must be an object")
     markers: dict[str, FailureMarker] = {}
     seen_messages: set[str] = set()
-    declared = set(targets) | set(controls)
-    for nodeid in declared:
-        _require_repro_node(nodeid)
-        if nodeid in targets:
-            text = str(evidence.get(nodeid) or "").strip()
-            if not text:
-                raise ValueError(f"missing evidence for {nodeid}")
-            marker_payload = markers_raw.get(nodeid)
-            if not isinstance(marker_payload, dict):
-                raise ValueError(f"missing marker for {nodeid}")
-            message = str(marker_payload.get("message") or "").strip()
-            if not message:
-                raise ValueError(f"marker message is required for {nodeid}")
-            if message in seen_messages:
-                raise ValueError("marker messages must be unique")
-            seen_messages.add(message)
-            if message not in source:
-                raise ValueError(f"marker message is not present in source: {message}")
-            markers[nodeid] = FailureMarker(
-                phase="call",
-                type="AssertionError",
-                message=message,
-                file="test_repro.py",
-            )
-    extra_markers = set(markers_raw) - set(targets)
+    for nodeid in generated:
+        text = str(evidence.get(nodeid) or "").strip()
+        if not text:
+            raise ValueError(f"missing evidence for {nodeid}")
+        marker_payload = markers_raw.get(nodeid)
+        if not isinstance(marker_payload, dict):
+            raise ValueError(f"missing marker for {nodeid}")
+        message = str(marker_payload.get("message") or "").strip()
+        if not message:
+            raise ValueError(f"marker message is required for {nodeid}")
+        if message in seen_messages:
+            raise ValueError("marker messages must be unique")
+        seen_messages.add(message)
+        if source is None or message not in source:
+            raise ValueError(f"marker message is not present in source: {message}")
+        markers[nodeid] = FailureMarker(
+            phase="call",
+            type="AssertionError",
+            message=message,
+            file="test_repro.py",
+        )
+    for nodeid in references:
+        if not str(evidence.get(nodeid) or "").strip():
+            raise ValueError(f"missing evidence for {nodeid}")
+    extra_markers = set(markers_raw) - set(generated)
     if extra_markers:
-        raise ValueError("markers may only name targets")
+        raise ValueError("markers may only name generated targets")
     return ReproSpec(
         source=source,
         targets=targets,
@@ -348,6 +377,24 @@ def _require_repro_node(nodeid: str) -> None:
         raise ValueError(f"test id must belong to {REPRO_RELATIVE_PATH}")
     name = nodeid[len(prefix) :]
     if not name.startswith("test_") or "::" in name or not name.isidentifier():
+        raise ValueError(f"test id must be a top-level function: {nodeid}")
+
+
+def _require_public_node(nodeid: str) -> None:
+    if nodeid.count("::") != 1:
+        raise ValueError(f"public test id must be path::function: {nodeid}")
+    path, name = nodeid.split("::", 1)
+    if (
+        not path.endswith(".py")
+        or path.startswith("/")
+        or ".." in PurePosixPath(path).parts
+        or path.startswith("tests/_resolver")
+        or "/_resolver/" in path
+        or path.startswith("tests/_gold")
+        or "/_gold/" in path
+    ):
+        raise ValueError(f"public test id is not an existing project test: {nodeid}")
+    if not name.startswith("test_") or not name.isidentifier():
         raise ValueError(f"test id must be a top-level function: {nodeid}")
 
 
@@ -415,21 +462,27 @@ _SCHEMAS = [
     _schema(
         "submit_repro",
         (
-            "Submit an independent pytest module. The host stores it at "
-            "tests/_resolver/test_repro.py. targets and controls must be full "
-            "node ids such as tests/_resolver/test_repro.py::test_name. "
-            "evidence maps each target id to a public evidence string. "
-            "markers maps each target id to {\"message\": \"<exact assertion text>\"}."
+            "Submit a reproduction. The host stores source at "
+            "tests/_resolver/test_repro.py. Generated targets use ids such as "
+            "tests/_resolver/test_repro.py::test_name. In assisted mode, references "
+            "may name already failing public node ids. evidence maps each target id "
+            "to a public evidence string. markers maps each generated target to "
+            "{\"message\": \"<exact assertion text>\"}."
         ),
         {
             "source": {
                 "type": "string",
-                "description": "Independent pytest module with top-level test_* functions.",
+                "description": "Independent pytest module. Empty only when references cover every symptom.",
             },
             "targets": {
                 "type": "array",
                 "items": {"type": "string"},
-                "description": "Full node ids under tests/_resolver/test_repro.py.",
+                "description": "Generated node ids under tests/_resolver/test_repro.py.",
+            },
+            "references": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": "Assisted mode only: existing public node ids that already fail.",
             },
             "controls": {
                 "type": "array",

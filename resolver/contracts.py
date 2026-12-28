@@ -14,6 +14,9 @@ FILTER_RULES_VERSION = "1"
 SCHEMA_VERSION = 1
 REPRO_RELATIVE_PATH = "tests/_resolver/test_repro.py"
 VIEW_LOCAL = "local"
+VIEW_ASSISTED = "assisted"
+VIEW_AUTONOMOUS = "autonomous"
+_PUBLIC_VIEWS = frozenset({VIEW_LOCAL, VIEW_ASSISTED, VIEW_AUTONOMOUS})
 
 Outcome = Literal["PASS", "FAIL", "REVIEW", "ERROR"]
 HostStatus = Literal["VERIFIED", "FAILED", "NEEDS_HUMAN", "INFRA_ERROR"]
@@ -154,6 +157,44 @@ class ResolveRequest:
     base_sha: str
     profile: RepoProfile
     view: ViewName
+
+
+@dataclass(frozen=True)
+class PublicView:
+    """Public file view. ``referenced`` hashes files removed before the snapshot."""
+
+    name: ViewName
+    excluded: tuple[str, ...] = ()
+    referenced: Mapping[str, str] = MappingProxyType({})
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "excluded", tuple(self.excluded))
+        object.__setattr__(self, "referenced", freeze_mapping(self.referenced))
+
+
+def build_public_view(name: str, excluded: Sequence[str] = ()) -> PublicView:
+    """Return a view description. Autonomous mode excludes exactly one test file."""
+    if name not in _PUBLIC_VIEWS:
+        raise WorkspaceError(f"unsupported view: {name}")
+    paths = tuple(str(item) for item in excluded)
+    if len(set(paths)) != len(paths):
+        raise WorkspaceError("duplicate excluded paths")
+    for path in paths:
+        if (
+            not path
+            or "\\" in path
+            or path.startswith("/")
+            or ".." in PurePosixPath(path).parts
+            or not path.endswith(".py")
+        ):
+            raise WorkspaceError(f"illegal excluded path: {path}")
+    if name == VIEW_LOCAL and paths:
+        raise WorkspaceError("local view cannot exclude files")
+    if name == VIEW_ASSISTED and paths:
+        raise WorkspaceError("assisted view keeps public tests")
+    if name == VIEW_AUTONOMOUS and len(paths) != 1:
+        raise WorkspaceError("autonomous view excludes exactly one target file")
+    return PublicView(name=name, excluded=paths)  # type: ignore[arg-type]
 
 
 @dataclass(frozen=True)
@@ -571,8 +612,12 @@ def spec_from_dict(payload: Mapping[str, Any]) -> ReproSpec:
         for key, item in dict(payload.get("markers") or {}).items()
     }
     source = payload.get("source")
+    if source is not None:
+        source = str(source)
+        if not source:
+            source = None
     return ReproSpec(
-        source=None if source is None else str(source),
+        source=source,
         targets=tuple(payload.get("targets") or ()),
         controls=tuple(payload.get("controls") or ()),
         evidence=dict(payload.get("evidence") or {}),
