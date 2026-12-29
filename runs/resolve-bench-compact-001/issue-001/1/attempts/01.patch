@@ -1,0 +1,15 @@
+diff --git a/app/auth.py b/app/auth.py
+index 9e7ced6831cd405fc0d0e42150b50fa64834dc10..c45db75e1ebaceececcb87fcda3ce14251831568 100644
+--- a/app/auth.py
++++ b/app/auth.py
+@@ -25,6 +25,10 @@ def decode_token(token: str) -> dict:
+         return jwt.decode(token, SECRET, algorithms=[ALGO])
+     except jwt.InvalidSignatureError as exc:
+         raise HTTPException(status_code=401, detail="invalid token signature") from exc
++    except jwt.ExpiredSignatureError as exc:
++        raise HTTPException(status_code=401, detail="token expired") from exc
++    except jwt.InvalidTokenError as exc:
++        raise HTTPException(status_code=401, detail="invalid token") from exc
+ 
+ 
+ def get_current_user_id(token: str) -> int:

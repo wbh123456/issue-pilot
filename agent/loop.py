@@ -61,6 +61,7 @@ def run_loop(
     temperature: float = AGENT_TEMPERATURE,
     legacy_tool_errors: bool = False,
     request_kwargs: dict[str, Any] | None = None,
+    prepare_messages: Callable[[list[dict[str, Any]]], None] | None = None,
 ) -> dict[str, Any]:
     """Shared ReAct loop with injectable prompt, tools, dispatch, and budget.
 
@@ -77,10 +78,14 @@ def run_loop(
     final_answer = ""
     termination = "max_steps"
     stop_reason = ""
+    finish_reason = None
+    output_capped = False
     started_at = time.perf_counter()
     extra_request = dict(request_kwargs or {})
 
     for step in range(max_steps):
+        if prepare_messages is not None:
+            prepare_messages(messages)
         if budget is not None:
             budget.before_model_call(messages, tool_schemas)
 
@@ -102,8 +107,10 @@ def run_loop(
 
         response = client.chat.completions.create(**create_kwargs)
 
-        message = response.choices[0].message
+        choice = response.choices[0]
+        message = choice.message
         tool_calls = message.tool_calls or []
+        finish_reason = getattr(choice, "finish_reason", None)
 
         assistant_message = {
             "role": "assistant",
@@ -116,11 +123,18 @@ def run_loop(
         messages.append(assistant_message)
 
         usage = getattr(response, "usage", None)
+        completion_now = getattr(usage, "completion_tokens", None) if usage is not None else None
         if usage:
             prompt_tokens += usage.prompt_tokens or 0
             completion_tokens += usage.completion_tokens or 0
         if budget is not None:
             budget.after_model_call(response, messages, tool_schemas)
+        requested_max = create_kwargs.get("max_tokens")
+        output_capped = finish_reason == "length" or (
+            requested_max is not None
+            and completion_now is not None
+            and int(completion_now) >= int(requested_max)
+        )
 
         if not tool_calls:
             final_answer = message.content or ""
@@ -154,7 +168,8 @@ def run_loop(
                 args = json.loads(call.function.arguments or "{}")
                 raw = dispatch(name, args)
             except json.JSONDecodeError as exc:
-                args = {}
+                raw_arguments = call.function.arguments or ""
+                args = {} if legacy_tool_errors else {"_unparsed": raw_arguments}
                 raw = f"Error: invalid tool arguments: {exc}"
             except LoopAbort:
                 raise
@@ -218,6 +233,8 @@ def run_loop(
         "trajectory": trajectory,
         "messages": messages,
         "stop_reason": stop_reason,
+        "finish_reason": finish_reason,
+        "output_capped": output_capped,
     }
 
 

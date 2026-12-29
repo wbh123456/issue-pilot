@@ -1,0 +1,46 @@
+HEAD=eb77706326fb6beef055de763b7f662085165508
+PARENT=4c288bc97ea371817199908d0d9b12de9dae327e
+CONTENT_DIFF=0,0
+STATUS_BEGIN
+STATUS_END
+Python 3.11.10
+=== collect FTP before test_patch ===
+
+no tests collected in 0.02s
+COLLECT_BEFORE_TEST_PATCH=4
+=== FTP before gold ===
+F                                                                        [100%]
+=================================== FAILURES ===================================
+__________________________ test_config_from_file_toml __________________________
+
+    def test_config_from_file_toml():
+        tomllib = pytest.importorskip("tomllib", reason="tomllib added in 3.11")
+        app = flask.Flask(__name__)
+        current_dir = os.path.dirname(os.path.abspath(__file__))
+>       app.config.from_file(
+            os.path.join(current_dir, "static", "config.toml"), tomllib.load, text=False
+        )
+E       TypeError: Config.from_file() got an unexpected keyword argument 'text'
+
+tests/test_config.py:43: TypeError
+=========================== short test summary info ============================
+FAILED tests/test_config.py::test_config_from_file_toml - TypeError: Config.f...
+1 failed in 0.05s
+FTP_BEFORE_GOLD=1
+=== PTP before gold ===
+..................                                                       [100%]
+18 passed in 0.05s
+PTP_BEFORE_GOLD=0
+=== FTP after gold ===
+.                                                                        [100%]
+1 passed in 0.01s
+FTP_AFTER_GOLD=0
+=== PTP after gold ===
+..................                                                       [100%]
+18 passed in 0.05s
+PTP_AFTER_GOLD=0
+
+--- stderr ---
+ERROR: not found: /testbed/tests/test_config.py::test_config_from_file_toml
+(no name '/testbed/tests/test_config.py::test_config_from_file_toml' in any of [<Module tests/test_config.py>])
+

@@ -51,8 +51,9 @@ class _Message:
 
 
 class _Choice:
-    def __init__(self, content: str, tool_calls: list | None = None) -> None:
+    def __init__(self, content: str, tool_calls: list | None = None, finish_reason: str | None = None) -> None:
         self.message = _Message(content, tool_calls)
+        self.finish_reason = finish_reason if finish_reason is not None else ("tool_calls" if tool_calls else "stop")
 
 
 class Response:
@@ -64,8 +65,9 @@ class Response:
         completion: int | None = 5,
         tool_calls: list | None = None,
         usage: bool = True,
+        finish_reason: str | None = None,
     ) -> None:
-        self.choices = [_Choice(content, tool_calls)]
+        self.choices = [_Choice(content, tool_calls, finish_reason)]
         self.usage = _Usage(prompt or 0, completion or 0) if usage else None
         if usage and prompt is None:
             self.usage.prompt_tokens = None
@@ -94,8 +96,8 @@ def tool_response(*calls: ToolCall, content: str = "") -> Response:
     return Response(content, tool_calls=list(calls))
 
 
-def text_response(content: str) -> Response:
-    return Response(content)
+def text_response(content: str, *, finish_reason: str | None = None, completion: int | None = 5) -> Response:
+    return Response(content, finish_reason=finish_reason, completion=completion)
 
 
 def _phase(outcome: str, **kwargs: Any) -> PhaseRecord:

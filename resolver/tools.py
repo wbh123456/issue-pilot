@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any, Mapping
 
-from harness.limits import truncate_output
+from harness.limits import MAX_TOOL_OUTPUT, truncate_output
 from resolver.contracts import (
     REPRO_RELATIVE_PATH,
     VIEW_ASSISTED,
@@ -39,6 +39,7 @@ REPAIR_TOOLS = (
 )
 MAX_SOURCE_CHARS = 20_000
 MAX_TEXT_CHARS = 8_000
+DEFAULT_READ_LIMIT = 100
 _TEXT_SUFFIXES = {
     ".py",
     ".txt",
@@ -53,7 +54,7 @@ _TEXT_SUFFIXES = {
 
 
 class PolicyViolation(RuntimeError):
-    """Unauthorized tool use. The controller maps this to FAILED."""
+    """Unauthorized tool use. Direct dispatch raises; the controller returns it to the model."""
 
 
 @dataclass
@@ -136,8 +137,14 @@ class ResolverTools:
         return ToolOutcome(truncate_output("\n".join(entries) if entries else "(empty)"))
 
     def _tool_read_file(self, args: dict[str, Any]) -> ToolOutcome:
-        _reject_extra(args, {"path"})
+        _reject_extra(args, {"path", "offset", "limit"})
         relative = _require_relpath(_require_str(args, "path"))
+        offset, offset_error = _optional_positive_int(args, "offset", 1)
+        if offset_error:
+            return ToolOutcome(offset_error)
+        limit, limit_error = _optional_positive_int(args, "limit", DEFAULT_READ_LIMIT)
+        if limit_error:
+            return ToolOutcome(limit_error)
         if relative not in self.visible:
             return ToolOutcome(f"Error: file not found: {relative}")
         path = self.root().joinpath(*PurePosixPath(relative).parts)
@@ -148,7 +155,7 @@ class ResolverTools:
             text = data.decode("utf-8")
         except UnicodeDecodeError:
             return ToolOutcome(f"Error: file is not valid UTF-8 text: {relative}")
-        return ToolOutcome(truncate_output(text))
+        return ToolOutcome(_format_read_window(relative, text, offset=offset, limit=limit))
 
     def _tool_grep_code(self, args: dict[str, Any]) -> ToolOutcome:
         _reject_extra(args, {"query"})
@@ -426,6 +433,74 @@ def _reject_extra(args: Mapping[str, Any], allowed: set[str]) -> None:
         raise PolicyViolation(f"unexpected arguments: {sorted(extra)}")
 
 
+def _optional_positive_int(args: Mapping[str, Any], key: str, default: int) -> tuple[int | None, str | None]:
+    if key not in args or args[key] is None:
+        return default, None
+    value = args[key]
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        return None, f"Error: {key} must be a positive integer"
+    return value, None
+
+
+def _format_read_window(relative: str, text: str, *, offset: int, limit: int) -> str:
+    lines = text.splitlines()
+    total = len(lines)
+    if total == 0:
+        if offset != 1:
+            return f"Error: offset {offset} is past the end of {relative} (0 lines)"
+        return f"{relative} lines 0-0 of 0"
+    if offset > total:
+        return f"Error: offset {offset} is past the end of {relative} ({total} lines)"
+    end = min(total, offset + limit - 1)
+    width = max(6, len(str(total)))
+    numbered = [f"{index:>{width}}|{lines[index - 1]}" for index in range(offset, end + 1)]
+    header = f"{relative} lines {offset}-{end} of {total}"
+    body = "\n".join([header, *numbered])
+    next_offset = end + 1 if end < total else None
+    if len(body) <= MAX_TOOL_OUTPUT:
+        if next_offset is None:
+            return body
+        hint = f"[more lines remain; read_file offset={next_offset}]"
+        combined = f"{body}\n{hint}"
+        if len(combined) <= MAX_TOOL_OUTPUT:
+            return combined
+        next_offset = end
+    return _truncate_read_window(relative, lines, offset=offset, total=total, width=width)
+
+
+def _truncate_read_window(
+    relative: str,
+    lines: list[str],
+    *,
+    offset: int,
+    total: int,
+    width: int,
+) -> str:
+    kept: list[str] = []
+    last = offset - 1
+    for index in range(offset, total + 1):
+        candidate_last = index
+        header = f"{relative} lines {offset}-{candidate_last} of {total}"
+        hint = f"[more lines remain; read_file offset={index}]"
+        numbered = f"{index:>{width}}|{lines[index - 1]}"
+        trial_lines = kept + [numbered]
+        trial = "\n".join([header, *trial_lines, hint])
+        if len(trial) <= MAX_TOOL_OUTPUT:
+            kept.append(numbered)
+            last = index
+            continue
+        if not kept:
+            prefix = f"{relative} lines {offset}-{offset} of {total}\n{offset:>{width}}|"
+            remain = max(0, MAX_TOOL_OUTPUT - len(prefix) - len(hint) - 1)
+            kept.append(f"{offset:>{width}}|{lines[offset - 1][:remain]}")
+            last = offset
+        break
+    header = f"{relative} lines {offset}-{last} of {total}"
+    next_offset = last + 1 if last < total else last
+    hint = f"[more lines remain; read_file offset={next_offset}]"
+    return "\n".join([header, *kept, hint])
+
+
 def _is_visible_dir(relative: str, visible: set[str]) -> bool:
     if relative in {".", ""}:
         return True
@@ -451,7 +526,16 @@ def _schema(name: str, description: str, properties: dict[str, Any], required: l
 
 _SCHEMAS = [
     _schema("list_files", "List public files under a relative path.", {"path": {"type": "string"}}, []),
-    _schema("read_file", "Read a public UTF-8 file.", {"path": {"type": "string"}}, ["path"]),
+    _schema(
+        "read_file",
+        "Read a public UTF-8 file by line range. Returns numbered lines. Default offset=1 and limit=100.",
+        {
+            "path": {"type": "string"},
+            "offset": {"type": "integer", "description": "1-based start line. Default 1."},
+            "limit": {"type": "integer", "description": "Maximum number of lines to return. Default 100."},
+        },
+        ["path"],
+    ),
     _schema("grep_code", "Search public files for a literal query.", {"query": {"type": "string"}}, ["query"]),
     _schema(
         "run_tests",

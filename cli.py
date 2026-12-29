@@ -503,6 +503,7 @@ def _resolve_cli(argv: list[str]) -> int:
                 model=model,
                 budget=budget,
                 harness_sha=harness_sha,
+                progress=ConsoleReporter(console),
             )
     except Exception as exc:
         console.print(f"[red]INFRA_ERROR[/red] {exc}")
@@ -564,6 +565,7 @@ def _resolve_bench_cli(argv: list[str]) -> int:
             repo=Path(args.repo) if args.repo else None,
             model=model,
             image_id=image_id,
+            progress=ConsoleReporter(console),
         )
     except Exception as exc:
         if isinstance(exc, (TaskMapError, ValueError)):

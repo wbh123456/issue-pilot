@@ -83,6 +83,7 @@ def run_resolve_bench(
     calibrate_fn: Callable[..., Calibration] | None = None,
     client_factory: Callable[[], Any] | None = None,
     checks: Any | None = None,
+    progress: Any | None = None,
 ) -> int:
     """Run a new batch. An existing output directory is refused."""
     if mode not in {VIEW_AUTONOMOUS, VIEW_ASSISTED}:
@@ -152,6 +153,7 @@ def run_resolve_bench(
                     client_factory=client_factory,
                     client_box=[client],
                     checks=checks,
+                    progress=progress,
                 )
                 client = row.pop("_client", client)
                 rows.append(_public_row(row, task_id=item.task_id, mode=mode, repeat=repeat))
@@ -296,6 +298,7 @@ def _run_cell(
     client_factory: Callable[[], Any] | None,
     client_box: list[Any],
     checks: Any,
+    progress: Any | None = None,
 ) -> dict[str, Any]:
     cell = out / mapped.task_id / str(repeat)
     if cell.exists():
@@ -307,6 +310,8 @@ def _run_cell(
             from eval.resolve_score import calibrate as calibrate_fn  # noqa: PLC0415
         if checks is None and calibrate_fn.__module__.endswith("resolve_score"):
             checks = _live_checks(profile, image_id)
+        if progress is not None:
+            progress.note(f"calibrating {mapped.task_id}")
         calibration = calibrate_fn(repo, base_sha, profile, mapped, checks)
     except Exception as exc:
         return _failed(f"{type(exc).__name__}: {exc}")
@@ -349,6 +354,7 @@ def _run_cell(
                 model=model,
                 client=client_box[0],
                 harness_sha=harness_sha,
+                progress=progress,
             )
         else:
             resolve_fn(
@@ -361,6 +367,8 @@ def _run_cell(
                 model=model,
                 harness_sha=harness_sha,
             )
+        if progress is not None:
+            progress.note(f"scoring {mapped.task_id}")
         if score_fn is None:
             scored = score_sealed_run(
                 repo,
@@ -433,6 +441,7 @@ def _live_resolve(**kwargs: Any) -> None:
             model=kwargs["model"],
             budget=SharedBudget(profile.budget),
             harness_sha=kwargs["harness_sha"],
+            progress=kwargs.get("progress"),
         )
 
 

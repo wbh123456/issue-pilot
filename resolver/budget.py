@@ -25,6 +25,7 @@ class SharedBudget:
         self.prompt_tokens = 0
         self.completion_tokens = 0
         self.tokens = 0
+        self.last_prompt_tokens = 0
         self.estimated = False
         self.repro_submissions = 0
         self.patch_attempts = 0
@@ -65,6 +66,7 @@ class SharedBudget:
             self.estimated = True
         self.prompt_tokens += int(prompt or 0)
         self.completion_tokens += int(completion or 0)
+        self.last_prompt_tokens = int(prompt or 0)
         self.tokens = self.prompt_tokens + self.completion_tokens
 
     def exhausted(self) -> bool:

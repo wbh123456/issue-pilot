@@ -1,0 +1,46 @@
+[
+  {
+    "id": "ext-flask-4992",
+    "split": "external",
+    "source": "princeton-nlp/SWE-bench_Lite",
+    "source_split": "test",
+    "instance_id": "pallets__flask-4992",
+    "repo": "pallets/flask",
+    "repo_url": "https://github.com/pallets/flask.git",
+    "base_commit": "4c288bc97ea371817199908d0d9b12de9dae327e",
+    "version": "2.3",
+    "issue": "Add a file mode parameter to flask.Config.from_file()\nPython 3.11 introduced native TOML support with the `tomllib` package. This could work nicely with the `flask.Config.from_file()` method as an easy way to load TOML config files:\n\n```python\napp.config.from_file(\"config.toml\", tomllib.load)\n```\n\nHowever, `tomllib.load()` takes an object readable in binary mode, while `flask.Config.from_file()` opens a file in text mode, resulting in this error:\n\n```\nTypeError: File must be opened in binary mode, e.g. use `open('foo.toml', 'rb')`\n```\n\nWe can get around this with a more verbose expression, like loading from a file opened with the built-in `open()` function and passing the `dict` to `app.Config.from_mapping()`:\n\n```python\n# We have to repeat the path joining that from_file() does\nwith open(os.path.join(app.config.root_path, \"config.toml\"), \"rb\") as file:\n    app.config.from_mapping(tomllib.load(file))\n```\n\nBut adding a file mode parameter to `flask.Config.from_file()` would enable the use of a simpler expression. E.g.:\n\n```python\napp.config.from_file(\"config.toml\", tomllib.load, mode=\"b\")\n```\n\n",
+    "issue_file": "issues/ext-flask-4992.md",
+    "image": "swebench/sweb.eval.x86_64.pallets_1776_flask-4992:latest",
+    "image_digest": "sha256:bb1460876a7bc667f71b46aac744dd6f6d7f5f66e79902461cf76c6f8c4f7150",
+    "test_command": "pytest tests/test_config.py -q",
+    "source_roots": [
+      "src/flask"
+    ],
+    "test_roots": [
+      "tests"
+    ]
+  },
+  {
+    "id": "ext-pylint-5859",
+    "split": "external",
+    "source": "princeton-nlp/SWE-bench_Lite",
+    "source_split": "test",
+    "instance_id": "pylint-dev__pylint-5859",
+    "repo": "pylint-dev/pylint",
+    "repo_url": "https://github.com/pylint-dev/pylint.git",
+    "base_commit": "182cc539b8154c0710fcea7e522267e42eba8899",
+    "version": "2.13",
+    "issue": "\"--notes\" option ignores note tags that are entirely punctuation\n### Bug description\n\nIf a note tag specified with the `--notes` option is entirely punctuation, pylint won't report a fixme warning (W0511).\n\n```python\n# YES: yes\n# ???: no\n```\n\n`pylint test.py --notes=\"YES,???\"` will return a fixme warning (W0511) for the first line, but not the second.\n\n### Configuration\n\n```ini\nDefault\n```\n\n\n### Command used\n\n```shell\npylint test.py --notes=\"YES,???\"\n```\n\n\n### Pylint output\n\n```shell\n************* Module test\ntest.py:1:1: W0511: YES: yes (fixme)\n```\n\n\n### Expected behavior\n\n```\n************* Module test\ntest.py:1:1: W0511: YES: yes (fixme)\ntest.py:2:1: W0511: ???: no (fixme)\n```\n\n### Pylint version\n\n```shell\npylint 2.12.2\nastroid 2.9.0\nPython 3.10.2 (main, Feb  2 2022, 05:51:25) [Clang 13.0.0 (clang-1300.0.29.3)]\n```\n\n\n### OS / Environment\n\nmacOS 11.6.1\n\n### Additional dependencies\n\n_No response_\n",
+    "issue_file": "issues/ext-pylint-5859.md",
+    "image": "swebench/sweb.eval.x86_64.pylint-dev_1776_pylint-5859:latest",
+    "image_digest": "sha256:12412d9d1d7a06b8fa30dd0ff14ae67177fffee77d1e6ac277606fb7334837cf",
+    "test_command": "pytest tests/checkers/unittest_misc.py -q",
+    "source_roots": [
+      "pylint"
+    ],
+    "test_roots": [
+      "tests"
+    ]
+  }
+]

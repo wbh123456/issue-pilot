@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from agent.loop import LoopAbort, run_loop
+from agent.loop import run_loop
 from resolver.budget import SharedBudget
 from resolver.contracts import load_profile
 from resolver.tools import PolicyViolation, ResolverTools, schemas_for
@@ -107,26 +107,26 @@ def _dispatch_batch(tools: ResolverTools, calls: list[tuple[str, dict]]) -> list
 
     def dispatch(name: str, args: dict):
         seen.append(name)
-        return tools.dispatch(name, args)
+        try:
+            return tools.dispatch(name, args)
+        except PolicyViolation as exc:
+            return f"Error: {exc}"
 
     client = FakeClient([tool_response(*[ToolCall(f"c{i}", name, args) for i, (name, args) in enumerate(calls, start=1)])])
-    try:
-        result = run_loop(
-            client=client,
-            model="scripted",
-            messages=[{"role": "user", "content": "go"}],
-            tool_schemas=schemas_for(tools.phase),
-            dispatch=dispatch,
-            max_steps=1,
-            stop_condition=lambda: (
-                "submitted" if tools.pending_repro or tools.patch_submitted
-                else "repro_rejected" if tools.repro_error
-                else None
-            ),
-            legacy_tool_errors=False,
-        )
-    except PolicyViolation as exc:
-        raise LoopAbort("FAILED", "POLICY_VIOLATION") from exc
+    result = run_loop(
+        client=client,
+        model="scripted",
+        messages=[{"role": "user", "content": "go"}],
+        tool_schemas=schemas_for(tools.phase),
+        dispatch=dispatch,
+        max_steps=1,
+        stop_condition=lambda: (
+            "submitted" if tools.pending_repro or tools.patch_submitted
+            else "repro_rejected" if tools.repro_error
+            else None
+        ),
+        legacy_tool_errors=False,
+    )
     return seen, result
 
 
@@ -155,29 +155,31 @@ def test_submit_repro_then_edit_skips_edit(tmp_path: Path) -> None:
         assert (work.edit / "app" / "calc.py").read_bytes() == before
 
 
-def test_edit_then_submit_repro_fails_before_write(tmp_path: Path) -> None:
+def test_edit_then_submit_repro_rejects_edit_and_keeps_going(tmp_path: Path) -> None:
     repo = _mini_repo(tmp_path)
     sha = resolve_base(repo, "HEAD")
     profile = load_profile(PROFILE_PATH)
     with open_workspace(repo, sha, profile, out=None) as work:
         before = (work.edit / "app" / "calc.py").read_bytes()
         tools = _tools(work, "REPRODUCE")
-        with pytest.raises(LoopAbort, match="POLICY_VIOLATION"):
-            _dispatch_batch(
-                tools,
-                [
-                    ("edit_file", {"path": "app/calc.py", "old_str": "VALUE = 1", "new_str": "VALUE = 2"}),
-                    ("submit_repro", {
-                        "source": "def test_value():\n    assert True, 'marker'\n",
-                        "targets": ["tests/_resolver/test_repro.py::test_value"],
-                        "controls": [],
-                        "evidence": {"tests/_resolver/test_repro.py::test_value": "demo"},
-                        "markers": {"tests/_resolver/test_repro.py::test_value": {"message": "marker"}},
-                    }),
-                ],
-            )
+        seen, result = _dispatch_batch(
+            tools,
+            [
+                ("edit_file", {"path": "app/calc.py", "old_str": "VALUE = 1", "new_str": "VALUE = 2"}),
+                ("submit_repro", {
+                    "source": "def test_value():\n    assert True, 'marker'\n",
+                    "targets": ["tests/_resolver/test_repro.py::test_value"],
+                    "controls": [],
+                    "evidence": {"tests/_resolver/test_repro.py::test_value": "demo"},
+                    "markers": {"tests/_resolver/test_repro.py::test_value": {"message": "marker"}},
+                }),
+            ],
+        )
+        assert seen == ["edit_file", "submit_repro"]
+        assert result["trajectory"][0]["result"].startswith("Error:")
+        assert "not allowed" in result["trajectory"][0]["result"]
         assert (work.edit / "app" / "calc.py").read_bytes() == before
-        assert tools.pending_repro is None
+        assert tools.pending_repro is not None
 
 
 def test_submit_patch_then_edit_skips_later_edit(tmp_path: Path) -> None:

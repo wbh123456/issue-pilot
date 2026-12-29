@@ -1,0 +1,127 @@
+HEAD=e60d064d597e181942a954573dc7556616eab7a5
+PARENT=182cc539b8154c0710fcea7e522267e42eba8899
+CONTENT_DIFF=0,0
+STATUS_BEGIN
+STATUS_END
+Python 3.9.20
+=== collect FTP before test_patch ===
+
+=============================== warnings summary ===============================
+../opt/miniconda3/envs/testbed/lib/python3.9/site-packages/astroid/interpreter/_import/util.py:7
+  /opt/miniconda3/envs/testbed/lib/python3.9/site-packages/astroid/interpreter/_import/util.py:7: DeprecationWarning: pkg_resources is deprecated as an API. See https://setuptools.pypa.io/en/latest/pkg_resources.html
+    import pkg_resources
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+no tests collected in 0.01s
+COLLECT_BEFORE_TEST_PATCH=4
+=== FTP before gold ===
+F                                                                        [100%]
+=================================== FAILURES ===================================
+___________________ TestFixme.test_non_alphanumeric_codetag ____________________
+
+self = <checkers.unittest_misc.TestFixme object at 0x77fb99a33970>
+
+    @set_config(notes=["???"])
+    def test_non_alphanumeric_codetag(self) -> None:
+        code = """a = 1
+                #???
+                """
+        with self.assertAddsMessages(
+            MessageTest(msg_id="fixme", line=2, args="???", col_offset=17)
+        ):
+>           self.checker.process_tokens(_tokenize_str(code))
+
+tests/checkers/unittest_misc.py:79: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+/opt/miniconda3/envs/testbed/lib/python3.9/contextlib.py:126: in __exit__
+    next(self.gen)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <checkers.unittest_misc.TestFixme object at 0x77fb99a33970>
+ignore_position = False
+messages = (MessageTest(msg_id='fixme', line=2, node=None, args='???', confidence=Confidence(name='UNDEFINED', description='Warning without any associated confidence level.'), col_offset=17, end_line=None, end_col_offset=None),)
+got = [], no_msg = 'No message.'
+
+    @contextlib.contextmanager
+    def assertAddsMessages(
+        self, *messages: MessageTest, ignore_position: bool = False
+    ) -> Generator[None, None, None]:
+        """Assert that exactly the given method adds the given messages.
+    
+        The list of messages must exactly match *all* the messages added by the
+        method. Additionally, we check to see whether the args in each message can
+        actually be substituted into the message string.
+    
+        Using the keyword argument `ignore_position`, all checks for position
+        arguments (line, col_offset, ...) will be skipped. This can be used to
+        just test messages for the correct node.
+        """
+        yield
+        got = self.linter.release_messages()
+        no_msg = "No message."
+        expected = "\n".join(repr(m) for m in messages) or no_msg
+        got_str = "\n".join(repr(m) for m in got) or no_msg
+        msg = (
+            "Expected messages did not match actual.\n"
+            f"\nExpected:\n{expected}\n\nGot:\n{got_str}\n"
+        )
+    
+>       assert len(messages) == len(got), msg
+E       AssertionError: Expected messages did not match actual.
+E         
+E         Expected:
+E         MessageTest(msg_id='fixme', line=2, node=None, args='???', confidence=Confidence(name='UNDEFINED', description='Warning without any associated confidence level.'), col_offset=17, end_line=None, end_col_offset=None)
+E         
+E         Got:
+E         No message.
+E         
+E       assert 1 == 0
+E        +  where 1 = len((MessageTest(msg_id='fixme', line=2, node=None, args='???', confidence=Confidence(name='UNDEFINED', description='Warning without any associated confidence level.'), col_offset=17, end_line=None, end_col_offset=None),))
+E        +  and   0 = len([])
+
+pylint/testutils/checker_test_case.py:58: AssertionError
+=============================== warnings summary ===============================
+../opt/miniconda3/envs/testbed/lib/python3.9/site-packages/astroid/interpreter/_import/util.py:7
+  /opt/miniconda3/envs/testbed/lib/python3.9/site-packages/astroid/interpreter/_import/util.py:7: DeprecationWarning: pkg_resources is deprecated as an API. See https://setuptools.pypa.io/en/latest/pkg_resources.html
+    import pkg_resources
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ============================
+FAILED tests/checkers/unittest_misc.py::TestFixme::test_non_alphanumeric_codetag
+1 failed, 1 warning in 0.05s
+FTP_BEFORE_GOLD=1
+=== PTP before gold ===
+..........                                                               [100%]
+=============================== warnings summary ===============================
+../opt/miniconda3/envs/testbed/lib/python3.9/site-packages/astroid/interpreter/_import/util.py:7
+  /opt/miniconda3/envs/testbed/lib/python3.9/site-packages/astroid/interpreter/_import/util.py:7: DeprecationWarning: pkg_resources is deprecated as an API. See https://setuptools.pypa.io/en/latest/pkg_resources.html
+    import pkg_resources
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+10 passed, 1 warning in 0.03s
+PTP_BEFORE_GOLD=0
+=== FTP after gold ===
+.                                                                        [100%]
+=============================== warnings summary ===============================
+../opt/miniconda3/envs/testbed/lib/python3.9/site-packages/astroid/interpreter/_import/util.py:7
+  /opt/miniconda3/envs/testbed/lib/python3.9/site-packages/astroid/interpreter/_import/util.py:7: DeprecationWarning: pkg_resources is deprecated as an API. See https://setuptools.pypa.io/en/latest/pkg_resources.html
+    import pkg_resources
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+1 passed, 1 warning in 0.02s
+FTP_AFTER_GOLD=0
+=== PTP after gold ===
+..........                                                               [100%]
+=============================== warnings summary ===============================
+../opt/miniconda3/envs/testbed/lib/python3.9/site-packages/astroid/interpreter/_import/util.py:7
+  /opt/miniconda3/envs/testbed/lib/python3.9/site-packages/astroid/interpreter/_import/util.py:7: DeprecationWarning: pkg_resources is deprecated as an API. See https://setuptools.pypa.io/en/latest/pkg_resources.html
+    import pkg_resources
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+10 passed, 1 warning in 0.03s
+PTP_AFTER_GOLD=0
+
+--- stderr ---
+ERROR: not found: /testbed/tests/checkers/unittest_misc.py::TestFixme::test_non_alphanumeric_codetag
+(no name '/testbed/tests/checkers/unittest_misc.py::TestFixme::test_non_alphanumeric_codetag' in any of [<Module unittest_misc.py>])
+

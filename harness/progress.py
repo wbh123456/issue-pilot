@@ -1,4 +1,4 @@
-"""Live CLI progress for solve/compare. Optional; tests pass None."""
+"""Live CLI progress for solve/compare/resolve. Optional; tests pass None."""
 
 from __future__ import annotations
 
@@ -224,14 +224,17 @@ def summarize_tool(
     if name in {"grep_code", "search_code"}:
         return preview(query, 40), _hit_count(result)
     if name == "run_tests":
+        selector = str(args.get("selector") or "").strip()
         match = _EXIT_CODE_RE.search(result)
         if match:
-            return "", f"exit {match.group(1)}"
-        return "", _first_line(result) or "ran"
+            return selector, f"exit {match.group(1)}"
+        return selector, _first_line(result) or "ran"
     if name == "git_diff":
-        if result.strip() == "(no changes)":
+        if result.strip() in {"(no changes)", "暂无修改"}:
             return "", "no changes"
         return "", "has diff"
+    if name in {"submit_repro", "submit_patch"}:
+        return "", _first_line(result) or "submitted"
     return path or preview(query, 40), _first_line(result) or "ok"
 
 

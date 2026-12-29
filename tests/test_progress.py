@@ -94,9 +94,33 @@ class TestFormatters:
         _, none = summarize_tool("grep_code", {"query": "zzz"}, "(no matches)")
         assert none == "(no matches)"
 
+    def test_resolver_run_tests_keeps_selector(self) -> None:
+        detail, outcome = summarize_tool(
+            "run_tests",
+            {"selector": "public"},
+            "executed: public suite\ntests/test_calc.py::test_ok: PASS",
+        )
+        assert detail == "public"
+        assert outcome == "executed: public suite"
+
+    def test_submit_tools_hide_source(self) -> None:
+        source = "def test_value():\n    assert VALUE == 2, 'value_is_two'\n"
+        detail, outcome = summarize_tool(
+            "submit_repro",
+            {"source": source, "targets": ["tests/_resolver/test_repro.py::test_value"]},
+            "reproduction submitted",
+        )
+        assert detail == ""
+        assert outcome == "reproduction submitted"
+        assert "VALUE" not in outcome
+        _, patch_outcome = summarize_tool("submit_patch", {}, "patch submitted")
+        assert patch_outcome == "patch submitted"
+
     def test_git_diff_not_dumped(self) -> None:
         _, empty = summarize_tool("git_diff", {}, "(no changes)")
         assert empty == "no changes"
+        _, resolver_empty = summarize_tool("git_diff", {}, "暂无修改")
+        assert resolver_empty == "no changes"
         huge = "--- diff ---\n" + ("+" * 4000)
         _, changed = summarize_tool("git_diff", {}, huge)
         assert changed == "has diff"

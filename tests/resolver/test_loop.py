@@ -117,3 +117,46 @@ def test_run_loop_stops_when_dispatch_asks_even_if_stop_condition_is_silent() ->
     assert len(client.calls) == 1
     assert result["trajectory"][1]["result"] == "skipped_after_submit"
     assert result["termination"] == "submitted"
+
+
+def test_non_legacy_invalid_json_keeps_unparsed_arguments() -> None:
+    def dispatch(name: str, args: dict) -> str:
+        return "should not run"
+
+    client = FakeClient([
+        tool_response(ToolCall("c1", "read_file", "{")),
+        text_response("stopped"),
+    ])
+    result = run_loop(
+        client=client,
+        model="fake",
+        messages=[{"role": "user", "content": "go"}],
+        tool_schemas=[],
+        dispatch=dispatch,
+        max_steps=2,
+        legacy_tool_errors=False,
+    )
+    assert result["trajectory"][0]["arguments"] == {"_unparsed": "{"}
+    assert result["trajectory"][0]["result"].startswith("Error: invalid tool arguments:")
+    assert result["termination"] == "completed"
+    assert result["finish_reason"] == "stop"
+    assert result["output_capped"] is False
+
+
+def test_run_loop_records_length_finish_and_output_cap() -> None:
+    client = FakeClient([
+        text_response("cut off", finish_reason="length", completion=4096),
+    ])
+    result = run_loop(
+        client=client,
+        model="fake",
+        messages=[{"role": "user", "content": "go"}],
+        tool_schemas=[],
+        dispatch=lambda name, args: "unused",
+        max_steps=1,
+        legacy_tool_errors=False,
+    )
+    assert result["final_answer"] == "cut off"
+    assert result["finish_reason"] == "length"
+    assert result["output_capped"] is True
+    assert "finish_reason" not in LEGACY_RESULT_KEYS

@@ -93,6 +93,8 @@ class TestListAndRead:
     def test_read_file(self, repo: Path) -> None:
         out = read_file(repo, "app/hello.py")
         assert "def greet" in out
+        assert "lines 1-" not in out
+        assert "|" not in out.splitlines()[0]
 
     def test_read_file_missing(self, repo: Path) -> None:
         assert "not found" in read_file(repo, "missing.py")

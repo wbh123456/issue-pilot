@@ -1,0 +1,22 @@
+diff --git a/app/auth.py b/app/auth.py
+index 9e7ced6831cd405fc0d0e42150b50fa64834dc10..260f98a1732c0a262b0531c230fc08d493d364dc 100644
+--- a/app/auth.py
++++ b/app/auth.py
+@@ -22,9 +22,16 @@ def create_token(user_id: int, expires_in_seconds: int = 3600) -> str:
+ def decode_token(token: str) -> dict:
+     """Decode a signed JWT and return its payload."""
+     try:
+-        return jwt.decode(token, SECRET, algorithms=[ALGO])
++        payload = jwt.decode(token, SECRET, algorithms=[ALGO])
+     except jwt.InvalidSignatureError as exc:
+         raise HTTPException(status_code=401, detail="invalid token signature") from exc
++    except jwt.ExpiredSignatureError as exc:
++        raise HTTPException(status_code=401, detail="token expired") from exc
++    except jwt.InvalidTokenError as exc:
++        raise HTTPException(status_code=401, detail="invalid token") from exc
++    if "user_id" not in payload:
++        raise HTTPException(status_code=401, detail="invalid token claims")
++    return payload
+ 
+ 
+ def get_current_user_id(token: str) -> int:

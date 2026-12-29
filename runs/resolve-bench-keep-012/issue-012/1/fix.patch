@@ -1,0 +1,13 @@
+diff --git a/app/orders.py b/app/orders.py
+index 351d01bececfde19be1534e29a6f2f7c8034077c..99b7197fd816fed017483384556a9dbad72f85a4 100644
+--- a/app/orders.py
++++ b/app/orders.py
+@@ -60,7 +60,7 @@ def refund_order(order_id: int) -> dict:
+     order = get_order(order_id)
+     payments.refund(order)
+     order["status"] = "refunded"
+-    audit.record_sale(order["user_id"], order_id, float(order["total"]))
++    audit.record_cancellation(order["user_id"], order_id)
+     ledger.record_void(order["user_id"], float(order["total"]), f"order:{order_id}")
+     return {"refunded": True, "id": order_id, "total": order["total"]}
+ 

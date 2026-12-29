@@ -1,0 +1,19 @@
+diff --git a/app/orders.py b/app/orders.py
+index 351d01bececfde19be1534e29a6f2f7c8034077c..04a0906ee6097f3ea9df44c1f6da3a876ffb1b43 100644
+--- a/app/orders.py
++++ b/app/orders.py
+@@ -20,6 +20,14 @@ def create_order(
+     coupon: str | None = None,
+ ) -> dict:
+     """Create a new order and return it."""
++    if idempotency_key is not None:
++        for existing in _ORDERS:
++            if (
++                existing.get("idempotency_key") == idempotency_key
++                and existing.get("user_id") == user_id
++            ):
++                return existing
++
+     inventory.allocate_bin(items)
+ 
+     total = calculate_total(items)
